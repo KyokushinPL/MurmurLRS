@@ -81,6 +81,8 @@ uint32_t rf_last_cycled;          // RFmodeLastCycled
 uint8_t rf_multiplier;            // RFmodeCycleMultiplier
 uint8_t locked_rate;              // murmurLockedRate: the rate of the last connection
 bool rate_moved;                  // murmurAltRate != murmurLockedRate: a SYNC moved us off it
+uint32_t alt_since;               // murmurAltSince
+uint8_t seen_rate;                // murmurSeenRate
 
 bool rng(void *, uint8_t out[16])
 {
@@ -391,10 +393,14 @@ void rx_loop()
 #if defined(SIM_RX_SYNC_GUARD)
     // cycleRfMode(): a locked receiver alternates with its locked rate after a SYNC moved it.
     if (have_alt && rf_locked && state == disconnected) {
-        if (cfg.rate_enum != locked_rate && !rate_moved) { rate_moved = true; rf_last_cycled = now_ms; }
-        else if (rate_moved && now_ms - rf_last_cycled > 4 * cycle_ms) {
-            rf_last_cycled = last_sync_ms = now_ms;
+        if (cfg.rate_enum != seen_rate) {
+            seen_rate = cfg.rate_enum;
+            alt_since = now_ms;
+            if (cfg.rate_enum != locked_rate) rate_moved = true;
+        } else if (rate_moved && now_ms - alt_since > 4 * cycle_ms) {
+            alt_since = last_sync_ms = now_ms;
             apply_alt_rate();
+            seen_rate = cfg.rate_enum;
             lq_reset();
         }
     }
@@ -415,7 +421,7 @@ void rx_loop()
         lq_count() > 4) {
         state = connected;
         rf_locked = true; // GotConnection(): lock-on-first-connection (the default)
-        locked_rate = cfg.rate_enum;
+        locked_rate = seen_rate = cfg.rate_enum;
         rate_moved = false;
     }
 }
