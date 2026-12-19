@@ -164,7 +164,7 @@ public:
         const std::string &sc = o_.scenario;
         double duration = o_.duration;
         if (duration <= 0) {
-            if (sc == "blackout") duration = o_.start + o_.length + 20;
+            if (sc == "blackout" || sc == "full-blackout" || sc == "forged-idle") duration = o_.start + o_.length + 20;
             else if (sc == "range") duration = 600;
             else if (sc == "downlink-loss") duration = 600;
             else duration = o_.start + 30;
@@ -185,6 +185,7 @@ public:
         for (uint64_t k = 0; k < slots; ++k) {
             const double t = k * (double)interval / 1e6;
             const uint32_t ms = (uint32_t)(k * (uint64_t)interval / 1000);
+            const bool window = t >= o_.start && t < o_.start + o_.length;
 
             if (!rebooted && t >= o_.start && (sc == "rxreboot" || sc == "txreboot")) {
                 (sc == "rxreboot" ? rx_ : tx_).api->reboot(ms);
@@ -228,7 +229,7 @@ public:
                 const bool second = su_.gemini && k == 1;
                 const double m = uplink ? (second ? m_up_b : m_up) : (second ? m_dn_b : m_dn);
                 if (sc == "downlink-loss") return uni(rng_) >= (uplink ? o_.ul_loss : o_.dl_loss);
-                if (!uplink && sc == "blackout" && t >= o_.start && t < o_.start + o_.length) return false;
+                if (window && (sc == "full-blackout" || (!uplink && (sc == "blackout" || sc == "forged-idle")))) return false;
                 const double fade = geometry ? branch[(uplink ? 0 : 2) + k] + o_.fast_db * norm(rng_) : 0;
                 return uni(rng_) < 1 / (1 + exp(-(m + fade)));
             };
@@ -255,6 +256,12 @@ public:
             };
             if (nu && !nd) exchange(true, up, nu2 ? up2 : up, rx_, tx_, up_sent, up_got);
             if (nd && !nu) exchange(false, dn, nd2 ? dn2 : dn, tx_, rx_, dn_sent, dn_got);
+            // Attacker: while the real downlink is jammed, answer every TX listening slot
+            // with a forged idle envelope (it needs only the CRC seed, sent in clear in SYNC).
+            if (sc == "forged-idle" && window && !nu) {
+                uint8_t f[16];
+                if (rx_.api->forge_idle(f)) tx_.api->receive(f, nullptr, ms);
+            }
             for (int i = 0; i < loops; ++i) {
                 const uint32_t lm = (uint32_t)((k * (uint64_t)interval + (uint64_t)i * interval / loops) / 1000);
                 tx_.api->loop(lm);
@@ -278,12 +285,15 @@ public:
                     if (gap > 500) {
                         ++res.gaps_over_500;
                         res.no_control_s += gap / 1000.0;
-                        if (sc == "blackout" && res.recovery_s < 0 && t >= o_.start + o_.length)
+                        if ((sc == "blackout" || sc == "forged-idle") && res.recovery_s < 0 && t >= o_.start + o_.length)
                             res.recovery_s = t - (o_.start + o_.length);
                     }
                 }
                 if ((sc == "rxreboot" || sc == "txreboot") && rebooted && res.recovery_s < 0 && t > o_.start)
                     res.recovery_s = t - o_.start;
+                // Full blackout: first RC frame after the link returns.
+                if (sc == "full-blackout" && res.recovery_s < 0 && t >= o_.start + o_.length)
+                    res.recovery_s = t - (o_.start + o_.length);
                 have_rc = true;
                 last_rc_ms = ms;
                 in_gap = false;
@@ -335,7 +345,7 @@ private:
 
 void usage()
 {
-    puts("linksim [--preset NAME] [--scenario blackout|range|rxreboot|txreboot|downlink-loss]\n"
+    puts("linksim [--preset NAME] [--scenario blackout|full-blackout|forged-idle|range|rxreboot|txreboot|downlink-loss]\n"
          "        [--firmware murmur|stock|both] [--start S] [--length S] [--duration S]\n"
          "        [--tlm N] [--max-km KM] [--env-loss DB] [--tx-dbm DBM] [--rx-dbm DBM]\n"
          "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]\n"
