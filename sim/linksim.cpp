@@ -130,7 +130,7 @@ public:
             c.packet_size = r->packet_size;
             c.tlm_default = r->tlm_default;
             c.tlm_configured = o.tlm;
-            c.rate_enum = 0;
+            c.rate_enum = r->enum_rate;
             c.fhss_channels = p.channels;
             c.switch_mode = p.switch_mode;
             c.disconnect_ms = r->disconnect_ms;
@@ -249,7 +249,7 @@ public:
                 }
                 if (uplink && su_.rx_switch && !rf) rx_ant_ ^= 1; // updateDiversity(): switch after a miss
                 ++sent;
-                if (rf) ++got;
+                if (pkt[0] || pkt[1]) ++got; // delivered: RF success on the sender's channel
                 if (pkt[0] && pkt[1] && !getenv("SIM_FIXED_ORDER") && uni(rng_) < 0.5) std::swap(pkt[0], pkt[1]); // which IRQ fires first
                 if (!pkt[0]) std::swap(pkt[0], pkt[1]);
                 if (pkt[0]) to.api->receive(pkt[0], pkt[1], ms);
@@ -286,8 +286,13 @@ public:
             if (uplink_rc_slot) ++res.expected;
             // A reboot resets the RX counters; any change in the count is a delivery.
             if (rs.rc_frames != last_frames && rs.rc_frames != 0) {
-                for (int i = 0; i < 4; ++i)
-                    if (std::abs((int)rs.channels[i] - (int)ch[i]) > 3) { ++res.channel_errors; break; }
+                // CH1-12 are carried in the 8- and 13-byte modes used here. CH1-4 are full
+                // resolution; on 8-byte packets the arm and aux switches are quantised (up to 19).
+                for (int i = 0; i < 12; ++i)
+                    if (std::abs((int)rs.channels[i] - (int)ch[i]) > (i < 4 || up_->packet_size == 13 ? 3 : 24)) {
+                        ++res.channel_errors;
+                        break;
+                    }
                 res.rc_frames += rs.rc_frames > last_frames ? rs.rc_frames - last_frames : rs.rc_frames;
                 if (res.first_rc_s < 0) res.first_rc_s = t;
                 if (have_rc) {

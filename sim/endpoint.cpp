@@ -238,6 +238,8 @@ void process_sync(const OTA_Sync_s *sync)
 {
     if (sync->UID4 != UID[4]) return;
     if ((sync->UID5 & ~MODELMATCH_MASK) != (UID[5] & ~MODELMATCH_MASK)) return;
+    // rx_main.cpp switches to the advertised rate; both ends here run one rate, so another is an error.
+    if (sync->rfRateEnum != cfg.rate_enum) { ++st.recv_bad; return; }
     last_sync_ms = now_ms;
     const uint8_t ratio = sync->newTlmRatio + TLM_RATIO_NO_TLM;
     tlm_denom = ratio == TLM_RATIO_NO_TLM ? 1 : 1 << (8 + TLM_RATIO_NO_TLM - ratio);

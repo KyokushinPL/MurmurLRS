@@ -29,7 +29,7 @@ $(GEN)/murmur_key_generated.h:
 	MURMUR_PHRASE='$(PHRASE)' python3 -I -c "import os,sys; sys.path.insert(0,'$(SRC)/python'); \
 from murmur_key import write_key_header; write_key_header('$(GEN)', os.environ['MURMUR_PHRASE'])"
 
-$(GEN)/sim_tables.h: gen_tables.py $(SRC)/src/common.cpp
+$(GEN)/sim_tables.h: gen_tables.py $(SRC)/src/common.cpp $(SRC)/include/common.h
 	@mkdir -p $(GEN)
 	python3 -I gen_tables.py $(SRC)/src/common.cpp $@
 
