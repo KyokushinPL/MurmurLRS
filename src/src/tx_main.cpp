@@ -197,7 +197,7 @@ void ICACHE_RAM_ATTR ProcessOtaDataDl(uint8_t pi1, uint8_t pi2, uint8_t *data1, 
 
   // Gemini downlink data transfer uses both radios to double to downlink data instead of being redundant copies
   // Build the "span" buffer from the two downlink packet buffers as the two halves come in
-  if (inGeminiMode())
+  if (inGeminiMode() && OTA_GEMINI_SPLIT_DL)
   {
       if (Radio.GetProcessingPacketRadio() == SX12XX_Radio_1)
       {
@@ -1565,6 +1565,8 @@ void loop()
   uint32_t now = millis();
 #if defined(MURMUR_ENCRYPT)
   MurmurPoll(now);
+  if (MurmurSessionChanged())
+    syncSpamCounter = 1; // as the TLM boost does
 #endif
 
   HandleUARTout(); // Only used for non-CRSF output

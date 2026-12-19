@@ -470,7 +470,7 @@ void ICACHE_RAM_ATTR LinkStatsToOta(OTA_LinkStats_s * const ls)
 #define GenerateOtaDataDl(ota, member, ls)  {\
    const size_t dataLen = sizeof(otaPkt.ota.member.payload); \
    otaPkt.ota.data_dl.stubbornAck = DataUlReceiver.GetCurrentConfirm(); \
-   if (geminiMode) \
+   if (geminiMode && OTA_GEMINI_SPLIT_DL) \
     { \
         sendGeminiBuffer = true; \
         WORD_ALIGNED_ATTR uint8_t geminiSpanBuffer[2 * dataLen] = {0}; \
@@ -855,6 +855,10 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     #endif
 }
 
+#if defined(MURMUR_ENCRYPT)
+static uint32_t murmurLostMillis; // when the slot timer stopped, for MurmurResyncCounter()
+#endif
+
 void LostConnection(bool resumeRx)
 {
     DBGLN("lost conn fc=%d fo=%d", FreqCorrection, hwTimer::getFreqOffset());
@@ -862,6 +866,7 @@ void LostConnection(bool resumeRx)
 #if defined(MURMUR_ENCRYPT)
     extern void MurmurResetCounter();
     MurmurResetCounter();
+    if (connectionState != disconnected) murmurLostMillis = millis();
 #endif
 
     setConnectionState(disconnected); //set lost connection
@@ -1152,8 +1157,10 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
         if (connectionState == disconnected) {
             FHSSsetCurrIndex(otaSync->fhssIndex);
             OtaNonce = otaSync->nonce;
-            extern void MurmurResetCounter();
-            MurmurResetCounter();
+            extern void MurmurResyncCounter(uint32_t missedSlots);
+            // millis() wraps after 49 days; micros() would wrap after 71 minutes.
+            const uint64_t missed = (uint64_t)(millis() - murmurLostMillis) * 1000 / ExpressLRS_currAirRate_Modparams->interval;
+            MurmurResyncCounter(missed > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)missed);
         } else {
             FHSSsetCurrIndex(otaSync->fhssIndex);
             OtaNonce = otaSync->nonce;
