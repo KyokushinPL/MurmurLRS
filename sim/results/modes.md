@@ -74,7 +74,7 @@ frequencies); Gemini Xband (900 MHz and 2.4 GHz at once, Xband rates only).
 
 ## All modes
 
-| Family | Rate | Setup | 8 s blackout | RX reboot | TX reboot | 80% downlink loss | Clean link telemetry |
+| Radios | Rate | Setup | 8 s blackout | RX reboot | TX reboot | 80% downlink loss | Clean link telemetry |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SX127X | LORA_900_200HZ | Single antenna | 15 / 3935 / 15 ms | 2.1 / 5.6 / 3.2 s | 3.2 / 3.7 / 3.7 s | 0.0 / 50.8 / 0.0 s | 100 / 100 / 100 % |
 | SX127X | LORA_900_200HZ | RX antenna diversity | 15 / 3935 / 15 ms | 2.1 / 5.6 / 3.2 s | 3.2 / 3.7 / 3.7 s | 0.0 / 50.8 / 0.0 s | 100 / 100 / 100 % |
@@ -305,4 +305,4 @@ frequencies); Gemini Xband (900 MHz and 2.4 GHz at once, Xband rates only).
 | LR2021 | LORA_DUAL_150HZ | Gemini Xband | 20 / 6540 / 20 ms | 0.8 / 3.2 / 2.2 s | 4.3 / 5.0 / 5.0 s | 0.0 / 112.7 / 0.0 s | 100 / 31 / 100 % |
 | LR2021 | LORA_DUAL_100HZ_8CH | Gemini Xband | 30 / 6190 / 30 ms | 2.9 / 3.5 / 5.0 s | 4.9 / 5.8 / 5.8 s | 0.0 / 142.7 / 0.0 s | 100 / 30 / 100 % |
 
-Integrity check: 0 decoded RC frames differed from what the TX sent, across 5436 runs.
+Integrity check: 0 decoded RC frames differed from what the TX sent, across 13248 runs.
