@@ -88,6 +88,17 @@ void test_entropy_failure_blocks_data_and_recovers() {
     p.a.fail=false; p.connect();
     TEST_ASSERT_TRUE(p.tx->ready());
 }
+// A probe that cannot get entropy must not leave the TX probing (TLM 1:2) for good.
+void test_entropy_failure_during_probe_keeps_session() {
+    Pair p; p.connect();
+    const uint8_t idle[6] = {15};
+    p.a.fail = true;
+    for (unsigned i=0;i<150;++i) { p.tx->receive(idle); p.step(false,true,false); }
+    p.a.fail = false;
+    for (unsigned i=0;i<100;++i) p.step();
+    TEST_ASSERT_TRUE(p.tx->ready());
+    TEST_ASSERT_EQUAL(1,txInstalls);
+}
 // Issue #26: losing the downlink must not stop the uplink.
 void test_downlink_loss_keeps_session() {
     Pair p; p.connect();
@@ -228,6 +239,7 @@ int main() {
     RUN_TEST(test_link_loss_duplicates_and_no_reinstallation);
     RUN_TEST(test_independent_reboots_rekey);
     RUN_TEST(test_entropy_failure_blocks_data_and_recovers);
+    RUN_TEST(test_entropy_failure_during_probe_keeps_session);
     RUN_TEST(test_downlink_loss_keeps_session);
     RUN_TEST(test_rx_reboot_rekeys_within_seconds);
     RUN_TEST(test_idle_envelopes_ignored_while_downlink_authenticates);

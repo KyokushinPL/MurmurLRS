@@ -99,7 +99,7 @@ void MurmurLink::poll(uint32_t now)
     uint8_t out[50];
     // Telemetry loss alone keeps the session, like stock ELRS keeps sending RC.
     // Idle envelopes (a keyless RX, e.g. after a reboot) with no authenticated
-    // downlink only start a probe: anyone can forge them, so the current keys
+    // downlink only start a probe: they carry no authentication, so the current keys
     // stay in use until the RX answers a fresh HELLO with an authenticated REPLY.
     const bool probe = ready && idle && now - lastGood_ >= 1000 &&
                        (!probing || now - lastStart_ >= 10000);
@@ -114,6 +114,8 @@ void MurmurLink::poll(uint32_t now)
         started_ = true;
         lastStart_ = now;
         if (result & MurmurSession::Send) publish(out);
+        // No entropy for a probe: keep the session as it is and retry in 10 s.
+        else if (probe) { MurmurLock lock; probing_ = false; }
     } else if (restart) {
         MurmurLock lock;
         invalidate_();
