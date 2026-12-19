@@ -155,7 +155,7 @@ void test_forged_idle_envelopes_cannot_drop_keys() {
 }
 // A REPLY that arrives after authenticated downlink cancelled the probe is
 // stale. It must not start CONFIRM on every slot and stop RC with no retry.
-void test_late_reply_after_cancelled_probe_keeps_rc() {
+static void lateReplyAfterCancelledProbe(unsigned gapMs) {
     Pair p; p.connect();
     uint8_t old[16]; memcpy(old,txUp,16);
     const uint8_t idle[6] = {15};
@@ -172,12 +172,16 @@ void test_late_reply_after_cancelled_probe_keeps_rc() {
     TEST_ASSERT_EQUAL(40,n);
     p.tx->authenticated(); p.tx->poll(p.time += 10); // cancels the probe
     TEST_ASSERT_TRUE(p.tx->ready());
+    for (unsigned t=0;t<gapMs;t+=10) p.tx->poll(p.time += 10); // no downlink meanwhile
     for (unsigned i=0;i<n;++i) { p.tx->receive(reply[i]); p.tx->poll(p.time += 10); }
     unsigned rc = 0;
     for (unsigned i=0;i<100;++i) { uint8_t f[6]; p.tx->poll(p.time += 10); if (!p.tx->takeFrame(f)) ++rc; }
     TEST_ASSERT_EQUAL(100,rc);
     TEST_ASSERT_EQUAL_MEMORY(old,txUp,16);
 }
+void test_late_reply_after_cancelled_probe_keeps_rc() { lateReplyAfterCancelledProbe(0); }
+// The same REPLY after a second without downlink still answers our own HELLO: no probe.
+void test_late_reply_after_downlink_gap_keeps_rc() { lateReplyAfterCancelledProbe(1100); }
 // The RX reboots after answering a HELLO but before the CONFIRM arrives: it can
 // never answer that CONFIRM. Its idle envelopes must restart the handshake at once,
 // not after the 10 s retry, with and without current keys on the TX.
@@ -206,6 +210,58 @@ void test_rx_reboot_during_handshake_restarts_at_once() {
             TEST_ASSERT_LESS_THAN(300,++steps); // 3 s, not 10
         }
     }
+}
+// Right after an RX reboot, an old HELLO from an earlier session reaches the RX
+// before any of its idle envelopes reach the TX. The RX then repeats its REPLY and
+// sends no idle envelopes; the TX must still start a probe and rekey.
+void test_rx_answering_old_hello_after_reboot_still_rekeys() {
+    Random c{300};
+    MurmurLink old(true, master, randomBytes, &c, [](const uint8_t *, const uint8_t *) {}, [] {});
+    old.poll(0);
+    uint8_t hello[10][6]; unsigned n = 0;
+    for (uint8_t f[6]; n < 10 && old.takeFrame(f); ) memcpy(hello[n++], f, 6);
+    TEST_ASSERT_EQUAL(10,n);
+    Pair p; p.connect();
+    uint8_t prev[16]; memcpy(prev,txUp,16);
+    p.bootRx();
+    for (unsigned i=0;i<n;++i) { p.rx->receive(hello[i]); p.rx->poll(p.time); }
+    unsigned steps = 0;
+    while (!(p.tx->ready() && p.rx->ready() && !memcmp(txUp,rxUp,16))) {
+        p.step();
+        TEST_ASSERT_LESS_THAN(500,++steps); // 5 s
+    }
+    TEST_ASSERT_NOT_EQUAL(0,memcmp(prev,txUp,16));
+}
+// A live RX repeating READY until it hears valid uplink is not a stray exchange:
+// with no authenticated downlink for seconds, the TX must not probe.
+void test_ready_repeats_without_downlink_do_not_probe() {
+    Pair p;
+    for (unsigned i=0; !(p.tx->ready() && p.rx->ready() && !memcmp(txUp,rxUp,16)); ++i) {
+        p.step(false,false);
+        TEST_ASSERT_LESS_THAN(2500,i);
+    }
+    for (unsigned i=0;i<300;++i) { p.step(false,false); TEST_ASSERT_TRUE(p.tx->ready()); }
+    TEST_ASSERT_EQUAL(1,txInstalls);
+}
+// A stray REPLY noted during a downlink gap is forgotten once authenticated
+// downlink returns: a later telemetry gap alone must not start a probe.
+void test_stray_reply_is_forgotten_after_good_downlink() {
+    Random c{300}, d{400};
+    MurmurLink old(true, master, randomBytes, &c, [](const uint8_t *, const uint8_t *) {}, [] {});
+    MurmurLink other(false, master, randomBytes, &d, [](const uint8_t *, const uint8_t *) {}, [] {});
+    old.poll(0);
+    for (unsigned i=0;i<10;++i) { uint8_t f[6]; if (old.takeFrame(f)) other.receive(f); other.poll(0); }
+    uint8_t reply[10][6]; unsigned n = 0;
+    for (uint8_t f[6]; n < 10 && other.takeFrame(f); ) memcpy(reply[n++], f, 6);
+    TEST_ASSERT_EQUAL(10,n);
+    Pair p; p.connect();
+    for (unsigned i=0;i<110;++i) p.step(false,true,false); // 1.1 s without downlink
+    // One pass of the REPLY's seven fragments: the last poll completes it.
+    for (unsigned i=0;i<7;++i) { p.tx->receive(reply[i]); p.tx->poll(p.time += 10); }
+    p.tx->authenticated(); // downlink is back before the next poll
+    for (unsigned i=0;i<50;++i) p.step();
+    for (unsigned i=0;i<200;++i) { p.step(false,true,false); TEST_ASSERT_TRUE(p.tx->ready()); }
+    TEST_ASSERT_EQUAL(1,txInstalls);
 }
 // Idle envelopes are not authenticated. Forged ones between a live RX's frames must
 // not restart the handshake: the RX's REPLY and READY repeats reset the idle run.
@@ -294,7 +350,11 @@ int main() {
     RUN_TEST(test_idle_envelopes_ignored_while_downlink_authenticates);
     RUN_TEST(test_forged_idle_envelopes_cannot_drop_keys);
     RUN_TEST(test_late_reply_after_cancelled_probe_keeps_rc);
+    RUN_TEST(test_late_reply_after_downlink_gap_keeps_rc);
     RUN_TEST(test_rx_reboot_during_handshake_restarts_at_once);
+    RUN_TEST(test_rx_answering_old_hello_after_reboot_still_rekeys);
+    RUN_TEST(test_ready_repeats_without_downlink_do_not_probe);
+    RUN_TEST(test_stray_reply_is_forgotten_after_good_downlink);
     RUN_TEST(test_forged_idle_between_live_frames_does_not_restart);
     RUN_TEST(test_overflow_and_malformed_frames_are_bounded);
     RUN_TEST(test_counter_exhaustion_requests_fresh_session);

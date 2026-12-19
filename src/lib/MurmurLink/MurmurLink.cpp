@@ -29,6 +29,7 @@ void MurmurLink::publish(const uint8_t message[50])
         cursor_ = (pass % fragments) * fragments;
         idle_ = 0; // count idle envelopes per message
         idleRun_ = 0;
+        stray_ = false;
     }
     output_ = true;
 }
@@ -71,6 +72,7 @@ void ICACHE_RAM_ATTR MurmurLink::authenticated()
     goodData_ = true;
     haveData_ = true;
     idle_ = 0;
+    stray_ = false;
     // Valid uplink proves TX received READY. Stop repeating READY only then.
     // It also means the TX still uses our keys, so a REPLY to a probe is not needed.
     if (!tx_ && output_ && (outgoing_[1] == 4 || outgoing_[1] == 2)) output_ = false;
@@ -97,7 +99,7 @@ void ICACHE_RAM_ATTR MurmurLink::requestRestart()
 
 void MurmurLink::poll(uint32_t now)
 {
-    bool restart, ready, probing, lost;
+    bool restart, ready, probing, lost, stray;
     uint8_t idle;
     {
         MurmurLock lock;
@@ -106,6 +108,7 @@ void MurmurLink::poll(uint32_t now)
         restart_ = false;
         ready = ready_;
         idle = idle_;
+        stray = stray_;
         healthy_ = ready_ && now - lastGood_ < 1000;
         // Authenticated downlink before any REPLY proves the RX still has keys.
         if (probing_ && healthy_ && outgoing_[1] == 1) probing_ = output_ = false;
@@ -121,7 +124,9 @@ void MurmurLink::poll(uint32_t now)
     // Idle envelopes (a keyless RX, e.g. after a reboot) with no authenticated
     // downlink only start a probe: they carry no authentication, so the current keys
     // stay in use until the RX answers a fresh HELLO with an authenticated REPLY.
-    const bool probe = ready && idle && now - lastGood_ >= 1000 &&
+    // An RX busy with an exchange we are not part of sends no idle envelopes, so its
+    // messages start a probe too.
+    const bool probe = ready && (idle || stray) && now - lastGood_ >= 1000 &&
                        (!probing || lost || now - lastStart_ >= 10000) &&
                        (!noEntropy_ || now - lastStart_ >= 10000);
     if (tx_ && (!started_ || restart || probe || (!ready && (lost || now - lastStart_ >= 10000)))) {
@@ -155,7 +160,18 @@ void MurmurLink::poll(uint32_t now)
     }
     if (!assembler_.receive(frame, 6, message)) return;
     // A REPLY after authenticated downlink cancelled the probe is stale: the RX kept its keys.
-    { MurmurLock lock; if (tx_ && ready_ && !probing_) return; }
+    // A REPLY without authenticated downlink for a second that does not answer our
+    // own (cancelled) HELLO: the RX may have rebooted into an exchange we are not part
+    // of. Note it, so the next poll starts a probe. (A rebooted RX sends idle envelopes
+    // or REPLY; READY needs our CONFIRM.) The tag check runs outside the lock.
+    const bool ours = tx_ && message[1] == 2 && session_.repliesToPending(message); // 2: REPLY
+    {
+        MurmurLock lock;
+        if (tx_ && ready_ && !probing_) {
+            if (message[1] == 2 && !ours && !goodData_ && now - lastGood_ >= 1000) stray_ = true;
+            return;
+        }
+    }
     const uint8_t result = session_.receiveFramed(message, out);
     if (result != MurmurSession::Ignored) assembler_.used();
     if (result & MurmurSession::Activated) {

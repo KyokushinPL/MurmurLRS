@@ -31,6 +31,9 @@ private:
     uint8_t outgoing_[50] = {}, incoming_[8][6] = {}; // outgoing_ holds the packed message
     uint8_t id_ = 0, cursor_ = 0, fragments_ = 10, head_ = 0, count_ = 0, sparse_ = 0, idle_ = 0;
     uint8_t idleRun_ = 0; // idle envelopes since the last handshake fragment from the peer
+    // TX: since the last publish or authenticated downlink, a whole REPLY arrived
+    // that no exchange of ours expects, after a second without authenticated downlink.
+    bool stray_ = false;
     // Idle envelopes in a row after CONFIRM that mean the RX lost the handshake:
     // 160 ms at 200Hz with TLM 1:2, 1.3 s at 25Hz.
     static constexpr uint8_t kLostIdleRun = 16;
