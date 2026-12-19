@@ -31,6 +31,7 @@ extern void MurmurResetCounter();
 extern void MurmurResyncCounter(uint32_t) __attribute__((weak)); // absent in older firmware
 extern bool MurmurSessionChanged() __attribute__((weak)); // absent in older firmware
 extern void MurmurSyncNonce();
+extern bool MurmurNonceAligned() __attribute__((weak)); // absent in older firmware
 #endif
 
 // common.cpp is not linked (it pulls in radio drivers); OTA.cpp needs this on RX.
@@ -78,6 +79,8 @@ bool rate_next;                   // ExpressLRS_nextAirRateIndex != current
 bool rf_locked;                   // LockRFmode: set on the first connection (lock-on-first-connection)
 uint32_t rf_last_cycled;          // RFmodeLastCycled
 uint8_t rf_multiplier;            // RFmodeCycleMultiplier
+uint8_t locked_rate;              // murmurLockedRate: the rate of the last connection
+bool rate_moved;                  // murmurAltRate != murmurLockedRate: a SYNC moved us off it
 
 bool rng(void *, uint8_t out[16])
 {
@@ -271,6 +274,11 @@ void tentative_connection()
     rf_last_cycled = now_ms; // give another 3 sec for lock to occur
 }
 
+#if defined(SIM_RX_SYNC_GUARD)
+// rx_main.cpp murmurLinkProven()
+bool link_proven() { return state != disconnected && MurmurNonceAligned() && now_ms - last_valid_ms < 500; }
+#endif
+
 // rx_main.cpp ProcessRfPacket_SYNC()
 void process_sync(const OTA_Sync_s *sync)
 {
@@ -278,6 +286,9 @@ void process_sync(const OTA_Sync_s *sync)
     if ((sync->UID5 & ~MODELMATCH_MASK) != (UID[5] & ~MODELMATCH_MASK)) return;
     // Only the two configured rates exist here; another one would be an error.
     if (sync->rfRateEnum != cfg.rate_enum && !(have_alt && sync->rfRateEnum == alt.rate_enum)) { ++st.recv_bad; return; }
+#if defined(SIM_RX_SYNC_GUARD)
+    if (link_proven() && (sync->nonce != OtaNonce || sync->fhssIndex != fhss_index)) return;
+#endif
     last_sync_ms = now_ms;
     // ExpressLRS_nextAirRateIndex: loop() switches when it differs from the current rate.
     rate_next = sync->rfRateEnum != cfg.rate_enum;
@@ -377,6 +388,17 @@ void rx_loop()
     }
     // cycleRfMode(): before the first connection, try the other rate (only two exist here).
     const uint32_t cycle_ms = 11U * cfg.fhss_channels * cfg.hop_interval * cfg.interval_us / 10000U;
+#if defined(SIM_RX_SYNC_GUARD)
+    // cycleRfMode(): a locked receiver alternates with its locked rate after a SYNC moved it.
+    if (have_alt && rf_locked && state == disconnected) {
+        if (cfg.rate_enum != locked_rate && !rate_moved) { rate_moved = true; rf_last_cycled = now_ms; }
+        else if (rate_moved && now_ms - rf_last_cycled > 4 * cycle_ms) {
+            rf_last_cycled = last_sync_ms = now_ms;
+            apply_alt_rate();
+            lq_reset();
+        }
+    }
+#endif
     if (have_alt && state != connected && !rf_locked && now_ms - rf_last_cycled > cycle_ms * rf_multiplier) {
         rf_last_cycled = last_sync_ms = now_ms;
         apply_alt_rate();
@@ -393,6 +415,8 @@ void rx_loop()
         lq_count() > 4) {
         state = connected;
         rf_locked = true; // GotConnection(): lock-on-first-connection (the default)
+        locked_rate = cfg.rate_enum;
+        rate_moved = false;
     }
 }
 #endif
@@ -435,6 +459,7 @@ void boot(uint32_t t)
     model_match = false;
     rate_next = false;
     rf_locked = false;
+    rate_moved = false;
     rf_last_cycled = t;
     rf_multiplier = 5; // RFmodeCycleMultiplierSlow / 2 at boot
     lq_reset();

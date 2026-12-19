@@ -19,6 +19,8 @@ STOCK_SRC  := endpoint.cpp $(SRC)/lib/OTA/OTA.cpp $(SRC)/lib/CRC/crc.cpp
 MURMUR_CXX := $(SRC)/lib/MurmurLink/MurmurLink.cpp $(SRC)/lib/MurmurSession/MurmurSession.cpp \
               $(wildcard $(SRC)/lib/MurmurSession/vendor/*.cpp)
 MURMUR_C   := $(SRC)/lib/MurmurEncrypt/murmur.c $(SRC)/lib/MurmurEncrypt/ascon.c
+# endpoint.cpp models rx_main.cpp, so it follows the receiver rules of the tree being built.
+RX_MODEL   := $(shell grep -q murmurLinkProven $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_SYNC_GUARD)
 
 ENDPOINTS := $(BUILD)/ep_tx_stock.so $(BUILD)/ep_rx_stock.so $(BUILD)/ep_tx_murmur.so $(BUILD)/ep_rx_murmur.so
 
@@ -53,7 +55,7 @@ $(BUILD)/ep_tx_murmur.so: $(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o $(GEN)/
 		$(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o -o $@
 
 $(BUILD)/ep_rx_murmur.so: $(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o $(GEN)/murmur_key_generated.h endpoint_api.h
-	$(CXX) $(CXXFLAGS_EP) -DMURMUR_ENCRYPT -DTARGET_RX -DSIM_RX -shared -Wl,-Bsymbolic \
+	$(CXX) $(CXXFLAGS_EP) -DMURMUR_ENCRYPT $(RX_MODEL) -DTARGET_RX -DSIM_RX -shared -Wl,-Bsymbolic \
 		$(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o -o $@
 
 $(BUILD)/linksim: linksim.cpp endpoint_api.h $(GEN)/sim_tables.h
