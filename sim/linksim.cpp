@@ -252,20 +252,20 @@ public:
         }
         ppm_[0] = o.ppm_tx;
         ppm_[1] = o.ppm_rx;
-        bool need_attacker = false, need_pilot = false;
+        bool need_noise = false, need_pilot = false;
         for (size_t i = 0; i < o.faults.size(); ++i) {
             faults_.push_back(parse_fault(o.faults[i], o.fault_seed >= 0 ? (unsigned)o.fault_seed : o.seed, (int)i));
-            need_attacker |= faults_.back().type == "junk";
+            need_noise |= faults_.back().type == "junk";
             need_pilot |= faults_.back().type == "pilot2";
         }
 #ifdef SIM_PLUGIN
-        need_attacker = true;
+        need_noise = true;
 #endif
-        if (need_attacker) {
+        if (need_noise) {
             // A stock TX with the same UID but no binding phrase: makes CRC-valid noise.
-            attacker_ = load_copy("ep_tx_stock.so");
-            attacker_.api->init(&tx_cfg_);
-            attacker_len_ = tx_cfg_.packet_size;
+            noise_ = load_copy("ep_tx_stock.so");
+            noise_.api->init(&tx_cfg_);
+            noise_len_ = tx_cfg_.packet_size;
         }
         if (need_pilot) {
             // Another pilot's link nearby: its own UID, on another rate of the same band.
@@ -437,10 +437,10 @@ public:
                 const int d = uplink ? 0 : 1;
                 if (fx.junk_p[d] > 0 && uni(rng_) < fx.junk_p[d]) {
                     for (int i = 0; i < len; ++i) junk_[i] = (uint8_t)(rng_() & 0xFF);
-                    if (fx.junk_crc[d] && attacker_.api && same_rate && len == attacker_len_) {
-                        EpStatus victim;
-                        to.api->status(&victim);
-                        attacker_.api->craft(junk_, victim.nonce);
+                    if (fx.junk_crc[d] && noise_.api && same_rate && len == noise_len_) {
+                        EpStatus peer;
+                        to.api->status(&peer);
+                        noise_.api->craft(junk_, peer.nonce);
                     }
                     pkt[0] = junk_;
                     pkt[1] = nullptr;
@@ -664,7 +664,7 @@ public:
 
     const Endpoint &tx() const { return tx_; }
     const Endpoint &rx() const { return rx_; }
-    const Endpoint &attacker() const { return attacker_; }
+    const Endpoint &noise() const { return noise_; }
     std::mt19937_64 &rng() { return rng_; }
 
 private:
@@ -686,8 +686,8 @@ private:
     double ppm_[2] = {0, 0};
     uint8_t alt_enum_ = 0xFF, alt_size_ = 0, last_rate_ = 0xFF;
     double rate_switch_s_ = -10;
-    Endpoint attacker_, pilot_;
-    int attacker_len_ = 0;
+    Endpoint noise_, pilot_;
+    int noise_len_ = 0;
     uint32_t pilot_interval_ = 0;
     uint8_t junk_[16] = {};
 #ifdef SIM_PLUGIN
