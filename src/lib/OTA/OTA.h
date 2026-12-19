@@ -236,6 +236,7 @@ MurmurDiagnostics MurmurGetDiagnostics();
 void MurmurRecordSlotIgnored(const OTA_Packet_s *packet);
 #endif
 bool MurmurSessionReady();
+bool MurmurSessionChanged();
 bool MurmurHasAuthenticatedData();
 bool MurmurPrepareSessionPacket(OTA_Packet_s *packet);
 // Gemini telemetry: one encrypted packet on both radios. Two different packets
