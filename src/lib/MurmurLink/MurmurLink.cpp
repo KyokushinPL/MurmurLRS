@@ -19,8 +19,8 @@ void MurmurLink::publish(const uint8_t message[50])
     if (!output_ || memcmp(wire, outgoing_, 50)) {
         memcpy(outgoing_, wire, 50);
         // Take the ID from the message's random bytes: a rebooted sender does not
-        // restart at the IDs that recordings of older sessions use, and a message sent
-        // again after another one keeps its ID, so the peer keeps its fragments.
+        // start again at the IDs of its previous session, and a message sent again
+        // after another one keeps its ID, so the peer keeps its fragments.
         id_ = wire[2] & 15;
         // Start a whole pass, at the next pass's first fragment: quick changes between
         // messages still cover every fragment instead of always restarting at 0.
@@ -113,7 +113,7 @@ void MurmurLink::poll(uint32_t now)
         // Only idle envelopes after our CONFIRM: the RX lost the handshake (rebooted)
         // and can never answer it. Start over now instead of after the 10 s retry.
         // A live RX repeats REPLY or READY, which resets the run, so idle envelopes
-        // forged between its frames cannot restart the handshake.
+        // heard between its frames do not restart the handshake.
         lost = tx_ && output_ && outgoing_[1] == 3 && idleRun_ >= kLostIdleRun; // 3: CONFIRM
     }
     uint8_t out[50];

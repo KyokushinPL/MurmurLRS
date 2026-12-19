@@ -1784,8 +1784,8 @@ static void cycleRfMode(unsigned long now)
 
 #if defined(MURMUR_ENCRYPT)
     // A locked receiver keeps the rate it connected on, but a SYNC can move it. If
-    // nothing answers there, alternate with the locked rate: one stale SYNC must not
-    // strand the receiver on a rate the TX is not using until a power cycle.
+    // nothing answers there, alternate with the locked rate, so the receiver always
+    // returns to the rate it connected on.
     if (LockRFmode && connectionState == disconnected)
     {
         const uint8_t rate = ExpressLRS_currAirRate_Modparams->index;
