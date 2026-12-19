@@ -146,7 +146,7 @@ Uplink and downlink both cut from 10 s for the given length, as when flying behi
 ## 6. Forged "no keys" signal
 
 An attacker jams the downlink from 10 s for 10 s and answers every TX listening slot with a
-forged idle session envelope (it needs only the CRC seed, which SYNC packets carry in clear).
+forged idle session envelope (idle envelopes carry no keyed tag).
 Stock ExpressLRS has no sessions, so for it this is a plain 10 s telemetry blackout.
 
 | Setup | Longest gap: stock | before | after | RX failsafes: before | after |

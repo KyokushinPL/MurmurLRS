@@ -165,7 +165,7 @@ def benchmark():
     prev = (PREVFIX / "ep_tx_murmur.so").exists()
     md += ["", "## 6. Forged \"no keys\" signal", "",
            "An attacker jams the downlink from 10 s for 10 s and answers every TX listening slot with a",
-           "forged idle session envelope (it needs only the CRC seed, which SYNC packets carry in clear).",
+           "forged idle session envelope (idle envelopes carry no keyed tag).",
            "Stock ExpressLRS has no sessions, so for it this is a plain 10 s telemetry blackout." +
            (" \"Previous fix\" is the first version of the #26 fix, which rekeyed on idle envelopes alone." if prev else ""), "",
            "| Setup | Longest gap: stock | before | " + ("previous fix | " if prev else "") + "after | RX failsafes: before | " +
