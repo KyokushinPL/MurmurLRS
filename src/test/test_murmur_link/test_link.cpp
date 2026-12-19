@@ -11,10 +11,10 @@ static void txInstall(const uint8_t *u, const uint8_t *d) { ++txInstalls; txKeye
 static void rxInstall(const uint8_t *u, const uint8_t *d) { ++rxInstalls; rxKeyed = true; memcpy(rxUp,u,16); memcpy(rxDown,d,16); }
 static void txInvalidate() { ++txInvalidations; txKeyed = false; }
 static void rxInvalidate() { ++rxInvalidations; rxKeyed = false; }
-struct Random { uint32_t count; bool fail = false; explicit Random(uint32_t n) : count(n) {} };
+struct Random { uint32_t count; bool fail = false; unsigned failed = 0; explicit Random(uint32_t n) : count(n) {} };
 static bool randomBytes(void *ctx, uint8_t out[16]) {
     auto &r = *static_cast<Random *>(ctx);
-    if (r.fail) return false;
+    if (r.fail) { ++r.failed; return false; }
     ++r.count;
     memset(out, 0x55, 16);
     for (unsigned i=0; i<4; ++i) out[i] = r.count >> (i*8);
@@ -94,6 +94,7 @@ void test_entropy_failure_during_probe_keeps_session() {
     const uint8_t idle[6] = {15};
     p.a.fail = true;
     for (unsigned i=0;i<150;++i) { p.tx->receive(idle); p.step(false,true,false); }
+    TEST_ASSERT_EQUAL(1,p.a.failed); // one attempt in 1.5 s, not one per loop
     p.a.fail = false;
     for (unsigned i=0;i<100;++i) p.step();
     TEST_ASSERT_TRUE(p.tx->ready());

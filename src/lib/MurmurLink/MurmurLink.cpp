@@ -116,7 +116,8 @@ void MurmurLink::poll(uint32_t now)
     // downlink only start a probe: they carry no authentication, so the current keys
     // stay in use until the RX answers a fresh HELLO with an authenticated REPLY.
     const bool probe = ready && idle && now - lastGood_ >= 1000 &&
-                       (!probing || lost || now - lastStart_ >= 10000);
+                       (!probing || lost || now - lastStart_ >= 10000) &&
+                       (!noEntropy_ || now - lastStart_ >= 10000);
     if (tx_ && (!started_ || restart || probe || (!ready && (lost || now - lastStart_ >= 10000)))) {
         {
             MurmurLock lock;
@@ -127,7 +128,8 @@ void MurmurLink::poll(uint32_t now)
         uint8_t result = session_.start(out);
         started_ = true;
         lastStart_ = now;
-        if (result & MurmurSession::Send) publish(out);
+        noEntropy_ = !(result & MurmurSession::Send);
+        if (!noEntropy_) publish(out);
         // No entropy for a probe: keep the session as it is and retry in 10 s.
         else if (probe) { MurmurLock lock; probing_ = false; }
     } else if (restart) {

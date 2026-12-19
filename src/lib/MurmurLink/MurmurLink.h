@@ -26,6 +26,7 @@ private:
     bool tx_, started_ = false;
     bool haveData_ = false, healthy_ = false, ready_ = false, goodData_ = false, restart_ = false;
     bool probing_ = false; // TX: new handshake pending while the current keys stay in use
+    bool noEntropy_ = false; // TX: the last start got no challenge; retry after 10 s
     bool output_ = false;
     uint8_t outgoing_[50] = {}, incoming_[8][6] = {}; // outgoing_ holds the packed message
     uint8_t id_ = 0, cursor_ = 0, fragments_ = 10, head_ = 0, count_ = 0, sparse_ = 0, idle_ = 0;
