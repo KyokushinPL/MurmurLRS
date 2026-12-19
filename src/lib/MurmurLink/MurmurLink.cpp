@@ -171,6 +171,7 @@ void MurmurLink::poll(uint32_t now)
             return;
         }
     }
+    session_.tick(now);
     const uint8_t result = session_.receiveFramed(message, out);
     if (result != MurmurSession::Ignored) assembler_.used();
     if (result & MurmurSession::Activated) {
