@@ -456,7 +456,7 @@ public:
             if (nu && !nd && rx_listens) exchange(true, up, nu2 ? up2 : up, nu, rx_, tx_, up_sent, up_got);
             if (nd && !nu && tx_listens) exchange(false, dn, nd2 ? dn2 : dn, nd, tx_, rx_, dn_sent, dn_got);
             // Attacker: while the real downlink is jammed, answer every TX listening slot
-            // with a forged idle envelope (it needs only the CRC seed, sent in clear in SYNC).
+            // with a forged idle envelope (idle envelopes carry no keyed tag).
             if (sc == "forged-idle" && window && !nu) {
                 uint8_t f[16];
                 if (rx_.api->forge_idle(f)) tx_.api->receive(f, nullptr, ms_tx);
