@@ -70,24 +70,29 @@ def command(c, build):
 
 
 # ------------------------------------------------------------------ analysis
-def reconnects(run, types, last=False):
-    """Reconnect time after each fault of these types; math.inf when control never came back."""
+def reconnect_list(run):
+    """(type, start, reconnect) for each finished fault in order. Reconnect is math.inf when control
+    never came back, None when a later fault that ends inside the same gap explains the rest of it."""
     gaps = run["gaps"]
     evs = run["events"]
-    chosen = [e for e in evs if (not types or e[0] in types) and e[2] >= 0]
-    if last:
-        chosen = chosen[-1:]
     out = []
-    for typ, start, end in chosen:
+    for typ, start, end in (e for e in evs if e[2] >= 0):
         g = next((g for g in gaps if g[0] <= end + 0.5 and (g[1] < 0 or g[1] > end)), None)
         if g is None:
-            out.append(0.0)
-            continue
-        # A later fault that ends inside the same gap explains the rest of it.
-        if any(e[2] > end and (g[1] < 0 or e[2] <= g[1]) for e in evs if e[2] >= 0):
-            continue
-        out.append(math.inf if g[1] < 0 else round(g[1] - end, 3))
+            out.append((typ, start, 0.0))
+        elif any(e[2] > end and (g[1] < 0 or e[2] <= g[1]) for e in evs if e[2] >= 0):
+            out.append((typ, start, None))
+        else:
+            out.append((typ, start, math.inf if g[1] < 0 else round(g[1] - end, 3)))
     return out
+
+
+def reconnects(run, types, last=False):
+    """Reconnect time after each fault of these types; math.inf when control never came back."""
+    chosen = [e for e in reconnect_list(run) if not types or e[0] in types]
+    if last:
+        chosen = chosen[-1:]
+    return [v for _, _, v in chosen if v is not None]
 
 
 def unexplained(run):
@@ -402,17 +407,21 @@ def check_soak(cases, res, builds):
                 why.append("not connected at the end")
             if votes["unexpl"] >= half:
                 why.append("control gaps that no fault explains")
-            md = [reconnects(r[n], None) for _, r in runs]
-            sd = [reconnects(r["stock"], None) for _, r in runs]
-            if len({len(x) for x in md + sd}) == 1 and md[0]:
-                worst = None
-                for i in range(len(md[0])):
-                    a = statistics.median(x[i] for x in md)
-                    b = statistics.median(x[i] for x in sd)
-                    if a > b + SLOW and (worst is None or a - b > worst[0] - worst[1]):
-                        worst = (a, b)
-                if worst:
-                    why.append(f"reconnect {fmt(worst[0])} s vs stock {fmt(worst[1])} s (median)")
+            # Compare fault by fault, matched by type and start time (the schedule is the same
+            # for every firmware and seed). A gap a later fault explains is judged at that fault.
+            md = [{(t, round(st, 3)): v for t, st, v in reconnect_list(r[n])} for _, r in runs]
+            sd = [{(t, round(st, 3)): v for t, st, v in reconnect_list(r["stock"])} for _, r in runs]
+            worst = None
+            for k in sorted(set().union(*md, *sd)):
+                a = [d[k] for d in md if d.get(k) is not None]
+                b = [d[k] for d in sd if d.get(k) is not None]
+                if len(a) < half or len(b) < half:
+                    continue
+                a, b = statistics.median(a), statistics.median(b)
+                if a > b + SLOW and (worst is None or a - b > worst[0] - worst[1]):
+                    worst = (a, b)
+            if worst:
+                why.append(f"reconnect {fmt(worst[0])} s vs stock {fmt(worst[1])} s (median)")
             if why:
                 fails[n].append((runs[0][0], "; ".join(why)))
     lines = ["## soak", "", f"{len(episodes)} random fault mixes (3-6 faults each, plus crystal error and millis() "

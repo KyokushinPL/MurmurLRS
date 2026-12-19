@@ -464,8 +464,9 @@ public:
             const int loops = std::max<int>(1, interval / 1000);
             for (int i = 0; i < loops; ++i) {
                 const uint64_t lus = t_us + (uint64_t)i * interval / loops;
-                if (!fx.loop_stall[0]) tx_.api->loop(ems(0, lus));
-                if (!fx.loop_stall[1]) rx_.api->loop(ems(1, lus));
+                // A CPU stall freezes the main loop too, not only the slot timer and radio.
+                if (!fx.loop_stall[0] && !fx.cpu_stall[0]) tx_.api->loop(ems(0, lus));
+                if (!fx.loop_stall[1] && !fx.cpu_stall[1]) rx_.api->loop(ems(1, lus));
             }
 
             {

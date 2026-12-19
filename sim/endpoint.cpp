@@ -268,6 +268,7 @@ void tentative_connection()
 {
     state = tentative;
     timer_running = true;
+    rf_last_cycled = now_ms; // give another 3 sec for lock to occur
 }
 
 // rx_main.cpp ProcessRfPacket_SYNC()
@@ -367,7 +368,7 @@ void rx_loop()
         lost_connection();
         apply_alt_rate();
         rate_next = false;
-        last_sync_ms = now_ms;
+        last_sync_ms = rf_last_cycled = now_ms;
     }
     if (state == tentative && now_ms - last_sync_ms > cfg.rx_lock_ms) {
         lost_connection();
