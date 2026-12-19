@@ -856,7 +856,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 }
 
 #if defined(MURMUR_ENCRYPT)
-static uint32_t murmurLostMicros; // when the slot timer stopped, for MurmurResyncCounter()
+static uint32_t murmurLostMillis; // when the slot timer stopped, for MurmurResyncCounter()
 #endif
 
 void LostConnection(bool resumeRx)
@@ -866,7 +866,7 @@ void LostConnection(bool resumeRx)
 #if defined(MURMUR_ENCRYPT)
     extern void MurmurResetCounter();
     MurmurResetCounter();
-    if (connectionState != disconnected) murmurLostMicros = micros();
+    if (connectionState != disconnected) murmurLostMillis = millis();
 #endif
 
     setConnectionState(disconnected); //set lost connection
@@ -1158,7 +1158,9 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
             FHSSsetCurrIndex(otaSync->fhssIndex);
             OtaNonce = otaSync->nonce;
             extern void MurmurResyncCounter(uint32_t missedSlots);
-            MurmurResyncCounter((micros() - murmurLostMicros) / ExpressLRS_currAirRate_Modparams->interval);
+            // millis() wraps after 49 days; micros() would wrap after 71 minutes.
+            const uint64_t missed = (uint64_t)(millis() - murmurLostMillis) * 1000 / ExpressLRS_currAirRate_Modparams->interval;
+            MurmurResyncCounter(missed > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)missed);
         } else {
             FHSSsetCurrIndex(otaSync->fhssIndex);
             OtaNonce = otaSync->nonce;
