@@ -18,6 +18,8 @@ void MurmurLink::publish(const uint8_t message[50])
         memcpy(outgoing_, message, 50);
         id_ = (id_ + 1) & 15;
         cursor_ = 0;
+        idle_ = 0; // count idle envelopes per message
+        idleRun_ = 0;
     }
     output_ = true;
 }
@@ -26,8 +28,12 @@ void ICACHE_RAM_ATTR MurmurLink::receive(const uint8_t frame[6])
 {
     MurmurLock lock;
     // A peer without keys fills its slots with idle envelopes (index 15).
-    if ((frame[0] & 15) == 15 && idle_ < 255) ++idle_;
+    if ((frame[0] & 15) == 15) {
+        if (idle_ < 255) ++idle_;
+        if (idleRun_ < 255) ++idleRun_;
+    }
     if ((frame[0] & 15) >= 10) return;
+    idleRun_ = 0;
     if (count_ == 8) return; // Drop whole frames on overflow; sender cycles them.
     memcpy(incoming_[(head_ + count_) % 8], frame, 6);
     ++count_;
@@ -82,7 +88,7 @@ void ICACHE_RAM_ATTR MurmurLink::requestRestart()
 
 void MurmurLink::poll(uint32_t now)
 {
-    bool restart, ready, probing;
+    bool restart, ready, probing, lost;
     uint8_t idle;
     {
         MurmurLock lock;
@@ -95,6 +101,11 @@ void MurmurLink::poll(uint32_t now)
         // Authenticated downlink before any REPLY proves the RX still has keys.
         if (probing_ && healthy_ && outgoing_[1] == 1) probing_ = output_ = false;
         probing = probing_;
+        // Only idle envelopes after our CONFIRM: the RX lost the handshake (rebooted)
+        // and can never answer it. Start over now instead of after the 10 s retry.
+        // A live RX repeats REPLY or READY, which resets the run, so idle envelopes
+        // forged between its frames cannot restart the handshake.
+        lost = tx_ && output_ && outgoing_[1] == 3 && idleRun_ >= kLostIdleRun; // 3: CONFIRM
     }
     uint8_t out[50];
     // Telemetry loss alone keeps the session, like stock ELRS keeps sending RC.
@@ -102,8 +113,8 @@ void MurmurLink::poll(uint32_t now)
     // downlink only start a probe: they carry no authentication, so the current keys
     // stay in use until the RX answers a fresh HELLO with an authenticated REPLY.
     const bool probe = ready && idle && now - lastGood_ >= 1000 &&
-                       (!probing || now - lastStart_ >= 10000);
-    if (tx_ && (!started_ || restart || probe || (!ready && now - lastStart_ >= 10000))) {
+                       (!probing || lost || now - lastStart_ >= 10000);
+    if (tx_ && (!started_ || restart || probe || (!ready && (lost || now - lastStart_ >= 10000)))) {
         {
             MurmurLock lock;
             if (!probe) { ready_ = false; invalidate_(); }

@@ -177,6 +177,54 @@ void test_late_reply_after_cancelled_probe_keeps_rc() {
     TEST_ASSERT_EQUAL(100,rc);
     TEST_ASSERT_EQUAL_MEMORY(old,txUp,16);
 }
+// The RX reboots after answering a HELLO but before the CONFIRM arrives: it can
+// never answer that CONFIRM. Its idle envelopes must restart the handshake at once,
+// not after the 10 s retry, with and without current keys on the TX.
+static void rebootRxDuringConfirm(Pair &p) {
+    for (unsigned i=0; i<2000; ++i, p.time += 10) {
+        p.tx->poll(p.time); p.rx->poll(p.time);
+        uint8_t f[6];
+        if (p.tx->takeFrame(f)) {
+            if ((f[0] & 15) == 0 && f[2] == 3) { p.bootRx(); return; } // first CONFIRM fragment
+            p.rx->receive(f);
+        }
+        const bool rxSends = p.rx->takeFrame(f);
+        if (!rxSends && !p.rx->ready()) { memset(f, 0, 6); f[0] = 15; }
+        if (rxSends || !p.rx->ready()) p.tx->receive(f);
+    }
+    TEST_FAIL_MESSAGE("TX never sent CONFIRM");
+}
+void test_rx_reboot_during_handshake_restarts_at_once() {
+    for (int keyed = 0; keyed < 2; ++keyed) {
+        Pair p;
+        if (keyed) { p.connect(); p.bootRx(); }
+        rebootRxDuringConfirm(p);
+        unsigned steps = 0;
+        while (!(p.tx->ready() && p.rx->ready() && !memcmp(txUp,rxUp,16))) {
+            p.step();
+            TEST_ASSERT_LESS_THAN(300,++steps); // 3 s, not 10
+        }
+    }
+}
+// Idle envelopes are not authenticated. Forged ones between a live RX's frames must
+// not restart the handshake: the RX's REPLY and READY repeats reset the idle run.
+static unsigned establishSteps(bool forgeIdle) {
+    Pair p;
+    const uint8_t idle[6] = {15,0,0,0,0,0};
+    unsigned steps = 0;
+    while (!(p.tx->ready() && p.rx->ready() && !memcmp(txUp,rxUp,16))) {
+        p.step();
+        if (forgeIdle) p.tx->receive(idle);
+        TEST_ASSERT_LESS_THAN(2500,++steps);
+    }
+    return steps;
+}
+void test_forged_idle_between_live_frames_does_not_restart() {
+    const unsigned clean = establishSteps(false);
+    const unsigned cleanInvalidations = txInvalidations;
+    TEST_ASSERT_EQUAL(clean,establishSteps(true));
+    TEST_ASSERT_EQUAL(cleanInvalidations,txInvalidations);
+}
 void test_overflow_and_malformed_frames_are_bounded() {
     Pair p;
     uint8_t bad[6] = {15,1,2,3,4,5};
@@ -245,6 +293,8 @@ int main() {
     RUN_TEST(test_idle_envelopes_ignored_while_downlink_authenticates);
     RUN_TEST(test_forged_idle_envelopes_cannot_drop_keys);
     RUN_TEST(test_late_reply_after_cancelled_probe_keeps_rc);
+    RUN_TEST(test_rx_reboot_during_handshake_restarts_at_once);
+    RUN_TEST(test_forged_idle_between_live_frames_does_not_restart);
     RUN_TEST(test_overflow_and_malformed_frames_are_bounded);
     RUN_TEST(test_counter_exhaustion_requests_fresh_session);
     RUN_TEST(test_millis_wrap_does_not_break_establishment_or_liveness);
