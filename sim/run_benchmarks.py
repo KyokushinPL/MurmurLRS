@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the link simulator benchmarks and write results/benchmark.md and results/modes.md.
+"""Run the link simulator benchmarks and write results/benchmark.md, modes.md and pairs.md.
 
 Every run executes the real OTA, encryption and session code for both ends
 (see endpoint.cpp). Three firmwares run under identical radio conditions and
@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SIM = HERE / "build" / "linksim"
 BASELINE = HERE / "build" / "baseline"
+PREVFIX = HERE / "build" / "prevfix"  # optional: an earlier fix, for the forged-signal comparison
 OUT = HERE / "results"
 PRESETS = ["v12-xr4-900", "v12-xr4-2g4", "v12-whoop-2g4"]
 NAMES = {
@@ -135,6 +136,37 @@ def benchmark():
                   " | ".join(f'{mean(rows, fw, "loss_km"):.1f} km' for fw in ("stock", "before", "after")) + " | " +
                   " | ".join(f'{mean(rows, fw, "no_control_s"):.0f} s' for fw in ("stock", "before", "after")) + " |")
 
+    md += ["", "## 5. Full link blackout", "",
+           "Uplink and downlink both cut from 10 s for the given length, as when flying behind a hill.",
+           "\"Back in control\" is the time from the link returning to the next RC frame at the flight controller.", "",
+           "| Setup | Blackout | Back in control: stock | before | after | RX failsafes: stock | before | after |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    jobs = [(p, n, TASKS.submit(run, "--preset", p, "--scenario", "full-blackout", "--length", n))
+            for p in PRESETS for n in (0.2, 0.5, 1, 2, 3, 5, 10, 30, 60, 120)]
+    for p, n, f in jobs:
+        r = keep(f.result())
+        md.append(f'| {NAMES[p]} | {n:g} s | ' + " | ".join(sec(r[fw]["recovery_s"]) for fw in ("stock", "before", "after")) +
+                  " | " + " | ".join(str(r[fw]["rx_failsafes"]) for fw in ("stock", "before", "after")) + " |")
+
+    prev = (PREVFIX / "ep_tx_murmur.so").exists()
+    md += ["", "## 6. Forged \"no keys\" signal", "",
+           "An attacker jams the downlink from 10 s for 10 s and answers every TX listening slot with a",
+           "forged idle session envelope (it needs only the CRC seed, which SYNC packets carry in clear).",
+           "Stock ExpressLRS has no sessions, so for it this is a plain 10 s telemetry blackout." +
+           (" \"Previous fix\" is the first version of the #26 fix, which rekeyed on idle envelopes alone." if prev else ""), "",
+           "| Setup | Longest gap: stock | before | " + ("previous fix | " if prev else "") + "after | RX failsafes: before | " +
+           ("previous fix | " if prev else "") + "after |",
+           "| --- | --- | --- | " + ("--- | " if prev else "") + "--- | --- | " + ("--- | " if prev else "") + "--- |"]
+    jobs = [(p, TASKS.submit(run, "--preset", p, "--scenario", "forged-idle", "--length", 10),
+             PROC.submit(linksim, ["--firmware", "murmur", "--lib-dir", PREVFIX, "--preset", p,
+                                   "--scenario", "forged-idle", "--length", 10]) if prev else None) for p in PRESETS]
+    for p, f, g in jobs:
+        r = keep(f.result())
+        pv = g.result()[0] if g else None
+        md.append(f'| {NAMES[p]} | {r["stock"]["longest_gap_ms"]:.0f} ms | {r["before"]["longest_gap_ms"]:.0f} ms | ' +
+                  (f'{pv["longest_gap_ms"]:.0f} ms | ' if pv else "") + f'{r["after"]["longest_gap_ms"]:.0f} ms | '
+                  f'{r["before"]["rx_failsafes"]} | ' + (f'{pv["rx_failsafes"]} | ' if pv else "") + f'{r["after"]["rx_failsafes"]} |')
+
     md += ["", "## Assumptions", "",
            "- HelloRadio V12 Max: internal LR1121, 1 W (30 dBm). RadioMaster XR4: two LR1121, 100 mW (20 dBm) telemetry.",
            "- Whoop onboard receivers (Meteor75 Pro, Mario 25 mini): SX128x family, 50 mW (17 dBm) telemetry; V12 Max at 250 mW for that pairing. Not confirmed from spec sheets.",
@@ -187,6 +219,8 @@ def matrix(cases, title):
             "loss": [run(*a, "--scenario", "downlink-loss", "--dl-loss", 0.8, "--duration", 300, "--seed", s)
                      for s in (1, 2, 3)],
             "clean": run(*a, "--scenario", "downlink-loss", "--dl-loss", 0, "--ul-loss", 0, "--duration", 120),
+            "full": run(*a, "--scenario", "full-blackout", "--length", 2),
+            "forged": run(*a, "--scenario", "forged-idle", "--length", 10),
         }
     results = list(TASKS.map(one, cases))
 
@@ -197,12 +231,24 @@ def matrix(cases, title):
     by_setup = {}
     for (tf, rf, r, su), res in zip(cases, results):
         f = tf if tf == rf else f"{tf} to {rf}"
-        for k in ("blackout", "rxreboot", "txreboot", "clean"):
+        for k in ("blackout", "rxreboot", "txreboot", "clean", "full", "forged"):
             keep(res[k])
         keep(res["loss"])
         b, c, loss = res["blackout"], res["clean"], res["loss"]
         s = by_setup.setdefault(su, {"modes": 0, "fixed": 0, "before_drop": 0, "worst_after_loss": 0.0,
-                                     "worst_after_gap": 0.0, "tlm_low": 0})
+                                     "worst_after_gap": 0.0, "tlm_low": 0, "full_extra": 0.0,
+                                     "forged_before": 0, "forged_after": 0})
+        fb, fg = res["full"], res["forged"]
+        extra = fb["after"]["recovery_s"] - fb["stock"]["recovery_s"]
+        s["full_extra"] = max(s["full_extra"], extra)
+        s["forged_before"] += fg["before"]["longest_gap_ms"] > 500
+        s["forged_after"] += fg["after"]["longest_gap_ms"] > 500
+        if extra > 1.0 or fb["after"]["recovery_s"] < 0:
+            problems.append(f"- {f} {r}, {SETUP_NAMES[su]}: back in control {fb['after']['recovery_s']:.2f} s after a 2 s "
+                            f"full blackout (stock {fb['stock']['recovery_s']:.2f} s).")
+        if fg["after"]["longest_gap_ms"] > 500:
+            problems.append(f"- {f} {r}, {SETUP_NAMES[su]}: forged no-keys signal causes a "
+                            f"{fg['after']['longest_gap_ms']:.0f} ms gap after the fix.")
         s["modes"] += 1
         after_ok = b["after"]["longest_gap_ms"] <= b["stock"]["longest_gap_ms"] + 50 and b["after"]["rx_failsafes"] == 0
         s["fixed"] += after_ok
@@ -222,26 +268,30 @@ def matrix(cases, title):
             f"{trio(res['rxreboot'], 'recovery_s', lambda x: f'{x:.1f}' if x >= 0 else 'n/a')} s | "
             f"{trio(res['txreboot'], 'recovery_s', lambda x: f'{x:.1f}' if x >= 0 else 'n/a')} s | "
             + " / ".join(f'{mean(loss, fw, "no_control_s"):.1f}' for fw in ("stock", "before", "after")) + " s | "
-            f"{c['stock']['tlm_accepted_pct']:.0f} / {c['before']['tlm_accepted_pct']:.0f} / {c['after']['tlm_accepted_pct']:.0f} % |")
+            f"{c['stock']['tlm_accepted_pct']:.0f} / {c['before']['tlm_accepted_pct']:.0f} / {c['after']['tlm_accepted_pct']:.0f} % | "
+            f"{trio(fb, 'recovery_s', lambda x: f'{x:.2f}' if x >= 0 else 'n/a')} s | "
+            f"{trio(fg, 'longest_gap_ms', lambda x: f'{x:.0f}')} ms |")
 
     md = title + ["",
           "- **8 s blackout**: downlink cut from 10 s to 18 s, uplink perfect. Longest gap between RC frames.",
           "- **RX reboot, TX reboot**: time from the reboot to the next RC frame (boot time not modelled).",
           "- **80% downlink loss**: 5-minute flight, uplink loses 2%, downlink 80% per radio. Time without control, mean of 3 seeds.",
-          "- **Clean link telemetry**: share of received telemetry slots the TX accepted with no RF loss at all, 120 s.", "",
+          "- **Clean link telemetry**: share of received telemetry slots the TX accepted with no RF loss at all, 120 s.",
+          "- **2 s full blackout**: uplink and downlink cut for 2 s. Time from the link returning to the next RC frame.",
+          "- **Forged signal**: downlink jammed for 10 s while an attacker sends forged idle envelopes. Longest gap between RC frames.", "",
           "Setups: single antenna; RX antenna diversity (one radio, switches antenna after a miss);",
           "true diversity (dual-radio TX and RX on one frequency); Gemini (both sides send on two",
           "frequencies); Gemini Xband (900 MHz and 2.4 GHz at once, Xband rates only).", "",
           "## Summary", "",
-          "| Setup | Modes | Blackout drops control before the fix | Blackout matches stock after the fix | Worst blackout gap after | Worst 80% loss, without control after | Telemetry under 90% after |",
-          "| --- | --- | --- | --- | --- | --- | --- |"]
+          "| Setup | Modes | Blackout drops control before the fix | Blackout matches stock after the fix | Worst blackout gap after | Worst 80% loss, without control after | Telemetry under 90% after | Worst extra time to control after a 2 s full blackout, vs stock | Forged signal drops control: before | after |",
+          "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for su, s in by_setup.items():
         md.append(f"| {SETUP_NAMES[su]} | {s['modes']} | {s['before_drop']} | {s['fixed']} | {s['worst_after_gap']:.0f} ms | "
-                  f"{s['worst_after_loss']:.1f} s | {s['tlm_low']} |")
+                  f"{s['worst_after_loss']:.1f} s | {s['tlm_low']} | {s['full_extra']:+.2f} s | {s['forged_before']} | {s['forged_after']} |")
     md += ["", "## Findings flagged by the run", ""] + (problems or ["- None."])
     md += ["", "## All modes", "",
-           "| Radios | Rate | Setup | 8 s blackout | RX reboot | TX reboot | 80% downlink loss | Clean link telemetry |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- |"] + rows + [""]
+           "| Radios | Rate | Setup | 8 s blackout | RX reboot | TX reboot | 80% downlink loss | Clean link telemetry | 2 s full blackout | Forged signal |",
+           "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"] + rows + [""]
     return md
 
 

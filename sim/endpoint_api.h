@@ -59,6 +59,8 @@ typedef struct {
     void (*loop)(uint32_t now_ms);                 // one main-loop pass
     void (*set_channels)(const uint32_t *ch16);
     void (*status)(EpStatus *out);
+    // Attacker: a forged idle session envelope (no keys needed) with a valid outer CRC, or 0 for stock.
+    int (*forge_idle)(uint8_t *buf);
 } EpApi;
 
 typedef const EpApi *(*EpGetApi)(void);

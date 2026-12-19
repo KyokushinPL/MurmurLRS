@@ -28,6 +28,7 @@
 #if defined(MURMUR_ENCRYPT)
 extern void MurmurTrackNonce();
 extern void MurmurResetCounter();
+extern void MurmurResyncCounter(uint32_t) __attribute__((weak)); // absent in older firmware
 extern void MurmurSyncNonce();
 #endif
 
@@ -42,7 +43,7 @@ namespace {
 
 EpConfig cfg;
 EpStatus st;
-uint32_t now_ms;
+uint32_t now_ms, lost_ms;
 uint8_t tlm_denom = 1;            // ExpressLRS_currTlmDenom
 connectionState_e state = disconnected;
 uint8_t fhss_index;               // FHSSgetCurrIndex()
@@ -213,6 +214,7 @@ void lost_connection()
     if (state == disconnected) return;
     state = disconnected;
     timer_running = false;
+    lost_ms = now_ms;
     ++st.lost_connections;
     lq_reset();
 #if defined(MURMUR_ENCRYPT)
@@ -241,7 +243,9 @@ void process_sync(const OTA_Sync_s *sync)
         const bool was_disconnected = state == disconnected;
         OtaNonce = sync->nonce;
 #if defined(MURMUR_ENCRYPT)
-        if (was_disconnected) MurmurResetCounter();
+        if (was_disconnected && MurmurResyncCounter)
+            MurmurResyncCounter((uint32_t)((uint64_t)(now_ms - lost_ms) * 1000 / cfg.interval_us));
+        else if (was_disconnected) MurmurResetCounter();
         else MurmurSyncNonce();
 #endif
         tentative_connection();
@@ -483,8 +487,24 @@ void api_status(EpStatus *out)
     *out = st;
 }
 
+int api_forge_idle(uint8_t *buf)
+{
+#if defined(MURMUR_ENCRYPT)
+    OTA_Packet_s p;
+    memset(&p, 0, sizeof(p));
+    p.std.type = PACKET_TYPE_SESSION;
+    reinterpret_cast<uint8_t *>(&p)[1] = 15; // idle envelope index
+    OtaGeneratePacketCrc(&p);                // session frames carry only the outer CRC
+    memcpy(buf, &p, cfg.packet_size);
+    return cfg.packet_size;
+#else
+    (void)buf;
+    return 0;
+#endif
+}
+
 const EpApi api = {api_init, api_reboot, api_slot, api_transmit, api_transmit2, api_channel,
-                   api_channel2, api_receive, api_loop, api_set_channels, api_status};
+                   api_channel2, api_receive, api_loop, api_set_channels, api_status, api_forge_idle};
 } // namespace
 
 EXPORT const EpApi *ep_get_api() { return &api; }

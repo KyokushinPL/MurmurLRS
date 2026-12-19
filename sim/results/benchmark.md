@@ -97,12 +97,62 @@ Mean over 5 seeds. "Control lost at" is the first gap over 500 ms on the way out
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX antenna diversity | 4.1 km | 2.2 km | 4.1 km | 24 s | 340 s | 24 s |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | True diversity | 4.4 km | 2.5 km | 4.4 km | 17 s | 285 s | 17 s |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | Gemini | 4.4 km | 0.2 km | 4.4 km | 17 s | 352 s | 17 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Single antenna | 1.8 km | 1.6 km | 1.8 km | 47 s | 246 s | 49 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX antenna diversity | 2.1 km | 1.7 km | 2.1 km | 23 s | 230 s | 24 s |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Single antenna | 1.8 km | 1.6 km | 1.8 km | 47 s | 246 s | 47 s |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX antenna diversity | 2.1 km | 1.7 km | 2.1 km | 23 s | 230 s | 23 s |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | True diversity | 2.6 km | 1.6 km | 2.6 km | 17 s | 156 s | 17 s |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Gemini | 2.6 km | 0.1 km | 2.6 km | 17 s | 281 s | 17 s |
-| Gemini Xband RATE_LORA_DUAL_150HZ, LR1121 to LR1121 | Gemini Xband | 25.0 km | 1.2 km | 25.2 km | 57 s | 441 s | 60 s |
+| Gemini Xband RATE_LORA_DUAL_150HZ, LR1121 to LR1121 | Gemini Xband | 25.0 km | 1.2 km | 25.2 km | 57 s | 441 s | 59 s |
 | Gemini Xband RATE_LORA_DUAL_100HZ_8CH, LR1121 to LR1121 | Gemini Xband | 23.5 km | 1.3 km | 23.5 km | 67 s | 477 s | 67 s |
+
+## 5. Full link blackout
+
+Uplink and downlink both cut from 10 s for the given length, as when flying behind a hill.
+"Back in control" is the time from the link returning to the next RC frame at the flight controller.
+
+| Setup | Blackout | Back in control: stock | before | after | RX failsafes: stock | before | after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.5 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 1 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 2 s | 0.01 s | 0.01 s | 0.01 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 3 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 5 s | 0.24 s | 0.67 s | 0.25 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 10 s | 0.04 s | 0.55 s | 0.05 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 30 s | 0.03 s | 0.51 s | 0.05 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 60 s | 0.43 s | 0.91 s | 0.44 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 120 s | 0.44 s | 0.91 s | 0.45 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.5 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 1 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 3 s | 0.47 s | 0.50 s | 0.48 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 5 s | 0.40 s | 0.65 s | 0.41 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 10 s | 0.20 s | 0.50 s | 0.21 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 30 s | 0.38 s | 0.64 s | 0.38 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 60 s | 0.17 s | 0.46 s | 0.18 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 120 s | 0.71 s | 1.00 s | 0.72 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 0.2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 0.5 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 1 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 3 s | 0.47 s | 0.50 s | 0.48 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 5 s | 0.40 s | 0.65 s | 0.41 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 10 s | 0.20 s | 0.50 s | 0.21 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 30 s | 0.38 s | 0.64 s | 0.38 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 60 s | 0.17 s | 0.46 s | 0.18 s | 1 | 1 | 1 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 120 s | 0.71 s | 1.00 s | 0.72 s | 1 | 1 | 1 |
+
+## 6. Forged "no keys" signal
+
+An attacker jams the downlink from 10 s for 10 s and answers every TX listening slot with a
+forged idle session envelope (it needs only the CRC seed, which SYNC packets carry in clear).
+Stock ExpressLRS has no sessions, so for it this is a plain 10 s telemetry blackout. "Previous fix" is the first version of the #26 fix, which rekeyed on idle envelopes alone.
+
+| Setup | Longest gap: stock | before | previous fix | after | RX failsafes: before | previous fix | after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 15 ms | 5475 ms | 9505 ms | 30 ms | 1 | 1 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 9 ms | 5244 ms | 9256 ms | 24 ms | 1 | 1 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 9 ms | 5244 ms | 9256 ms | 24 ms | 1 | 1 | 0 |
 
 ## Assumptions
 
@@ -112,4 +162,4 @@ Mean over 5 seeds. "Control lost at" is the first gap over 500 ms on the way out
 - Packet intervals, telemetry ratios, hop intervals, packet sizes, sensitivities and timeouts come from `src/src/common.cpp` via `gen_tables.py`.
 - Not modelled: CPU time (ESP8285 interrupt budget), PFD drift, RF mode cycling, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays.
 
-- Integrity check: 0 decoded RC frames differed from what the TX sent, across 13248 runs.
+- Integrity check: 0 decoded RC frames differed from what the TX sent, across 16947 runs.
