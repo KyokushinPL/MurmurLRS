@@ -140,18 +140,6 @@ void MurmurSession::activate()
     haveSpare_ = false;
 }
 
-bool MurmurSession::repliesToPending(const uint8_t in[MessageSize]) const
-{
-    if (!isTx_ || phase_ != HelloSent || in[0] != version || in[1] != Reply) return false;
-    uint8_t full[MessageSize], expected[16];
-    memcpy(full, in, MessageSize);
-    memcpy(full + 2, pending_, 16);
-    tag(master_, full, expected);
-    const bool valid = equal(expected, full + 34, 16);
-    clean(expected); clean(full);
-    return valid;
-}
-
 bool MurmurSession::getKeys(uint8_t uplink[16], uint8_t downlink[16]) const
 {
     if (!active_) return false;

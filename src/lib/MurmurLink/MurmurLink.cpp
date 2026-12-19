@@ -160,15 +160,14 @@ void MurmurLink::poll(uint32_t now)
     }
     if (!assembler_.receive(frame, 6, message)) return;
     // A REPLY after authenticated downlink cancelled the probe is stale: the RX kept its keys.
-    // A REPLY without authenticated downlink for a second that does not answer our
-    // own (cancelled) HELLO: the RX may have rebooted into an exchange we are not part
-    // of. Note it, so the next poll starts a probe. (A rebooted RX sends idle envelopes
-    // or REPLY; READY needs our CONFIRM.) The tag check runs outside the lock.
-    const bool ours = tx_ && message[1] == 2 && session_.repliesToPending(message); // 2: REPLY
+    // A REPLY without authenticated downlink for a second: the RX may have rebooted
+    // into an exchange we are not part of, even one for our own cancelled HELLO. Note
+    // it, so the next poll starts a fresh probe. (A rebooted RX sends idle envelopes
+    // or REPLY; READY needs our CONFIRM.) A needless probe keeps the keys and RC.
     {
         MurmurLock lock;
         if (tx_ && ready_ && !probing_) {
-            if (message[1] == 2 && !ours && !goodData_ && now - lastGood_ >= 1000) stray_ = true;
+            if (message[1] == 2 && !goodData_ && now - lastGood_ >= 1000) stray_ = true; // 2: REPLY
             return;
         }
     }

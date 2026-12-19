@@ -27,8 +27,6 @@ public:
     // wire omits (the receiver's own challenges) before the usual checks.
     uint8_t receiveFramed(const uint8_t message[MessageSize], uint8_t out[MessageSize]);
     bool retry(uint8_t out[MessageSize]) const;
-    // TX: a framed REPLY whose tag matches our pending HELLO (no state change).
-    bool repliesToPending(const uint8_t message[MessageSize]) const;
     bool getKeys(uint8_t uplink[16], uint8_t downlink[16]) const;
     bool active() const { return active_; }
 
