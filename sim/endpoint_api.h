@@ -42,6 +42,8 @@ typedef struct {
     uint32_t sent_rc, sent_sync, sent_session, sent_tlm;
     uint32_t recv_ok, recv_bad;
     uint32_t last_tlm_ms;       // TX: last accepted telemetry
+    uint8_t rate_enum;          // air rate in use (changes after a rate switch)
+    uint32_t interval_us;       // slot interval of that rate
 } EpStatus;
 
 typedef struct {
@@ -61,6 +63,18 @@ typedef struct {
     void (*status)(EpStatus *out);
     // Attacker: a forged idle session envelope (no keys needed) with a valid outer CRC, or 0 for stock.
     int (*forge_idle)(uint8_t *buf);
+    // Stress tests.
+    // Second air rate both ends know. The TX switches to it (and back) on switch_rate(),
+    // announcing it with SYNC spam first; the RX follows when a SYNC names it.
+    void (*set_alt_rate)(const EpConfig *alt);
+    void (*switch_rate)(void);                     // TX only
+    void (*set_tlm)(uint8_t tlm_configured);       // TX only: user telemetry ratio, as from the Lua menu
+    // Overwrite the packet checksum with this endpoint's own for the given nonce, so
+    // random noise passes the receiver's checksum. Returns the packet size.
+    int (*craft)(uint8_t *buf, uint8_t nonce);
+    // Fast-forward the encryption counters by this many epochs (256 slots each), as if the
+    // link had been up that long. No effect without keys or on stock.
+    void (*advance_epochs)(uint32_t epochs);
 } EpApi;
 
 typedef const EpApi *(*EpGetApi)(void);

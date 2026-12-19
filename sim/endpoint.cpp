@@ -43,6 +43,8 @@ void ChannelDataReset()
 namespace {
 
 EpConfig cfg;
+EpConfig alt;                     // second air rate (stress tests), valid when have_alt
+bool have_alt;
 EpStatus st;
 uint32_t now_ms, lost_ms;
 uint8_t tlm_denom = 1;            // ExpressLRS_currTlmDenom
@@ -59,6 +61,8 @@ uint8_t sync_slot;                // syncSlot in SendRCdataToRF()
 uint8_t sync_spam;                // syncSpamCounter
 uint32_t last_tlm_ms;             // LastTLMpacketRecv_Ms
 bool tx_listening;                // TelemetryRcvPhase == ttrpExpectingTelem
+bool rate_pending;                // config.GetRate() != current rate, waiting for the spam to end
+uint8_t sync_spam_after;          // syncSpamCounterAfterRateChange
 
 // RX
 bool timer_running;
@@ -70,6 +74,10 @@ bool lq_current;
 bool model_match;
 WORD_ALIGNED_ATTR OTA_Packet_s gemini_pkt;
 bool gemini_pending;
+bool rate_next;                   // ExpressLRS_nextAirRateIndex != current
+bool rf_locked;                   // LockRFmode: set on the first connection (lock-on-first-connection)
+uint32_t rf_last_cycled;          // RFmodeLastCycled
+uint8_t rf_multiplier;            // RFmodeCycleMultiplier
 
 bool rng(void *, uint8_t out[16])
 {
@@ -123,6 +131,27 @@ void nonce_advance()
         fhss_index = (fhss_index + 1) % fhss_seq_len;
 }
 
+// SetRFLinkRate(): swap the current rate parameters with the alternative ones.
+void apply_alt_rate()
+{
+    EpConfig next = cfg;
+    next.interval_us = alt.interval_us;
+    next.hop_interval = alt.hop_interval;
+    next.packet_size = alt.packet_size;
+    next.tlm_default = alt.tlm_default;
+    next.rate_enum = alt.rate_enum;
+    next.fhss_channels = alt.fhss_channels;
+    next.switch_mode = alt.switch_mode;
+    next.disconnect_ms = alt.disconnect_ms;
+    next.rx_lock_ms = alt.rx_lock_ms;
+    next.sync_disconnected_ms = alt.sync_disconnected_ms;
+    next.sync_connected_ms = alt.sync_connected_ms;
+    alt = cfg;
+    cfg = next;
+    fhss_seq_len = (256 / cfg.fhss_channels) * cfg.fhss_channels;
+    OtaUpdateSerializers((OtaSwitchMode_e)cfg.switch_mode, cfg.packet_size);
+}
+
 // ----------------------------------------------------------------- TX model
 #if defined(SIM_TX)
 uint8_t ratio_value(uint8_t e) { return e == TLM_RATIO_NO_TLM ? 1 : 1 << (8 + TLM_RATIO_NO_TLM - e); }
@@ -157,16 +186,24 @@ int send_rc(uint8_t *buf)
     WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
     const uint32_t interval = state == connected ? cfg.sync_connected_ms : cfg.sync_disconnected_ms;
     const uint8_t nonce_hop = OtaNonce % cfg.hop_interval;
-    const bool spam = sync_spam && (nonce_hop == 1 || nonce_hop == 2);
+    // syncSpamCounter, or syncSpamCounterAfterRateChange on the sync channel.
+    const bool spam = (sync_spam || (sync_spam_after && on_sync_channel())) && (nonce_hop == 1 || nonce_hop == 2);
     if (spam || (sync_slot / 2 <= nonce_hop && now_ms - sync_last_sent > interval && on_sync_channel())) {
-        if (spam) { --sync_spam; sync_slot = 0; }
+        // GenerateSyncPacketData(): while spamming, announce the configured rate.
+        const uint8_t rate = sync_spam && rate_pending ? alt.rate_enum : cfg.rate_enum;
+        if (sync_spam) --sync_spam;
+        if (sync_spam_after && rate == cfg.rate_enum) {
+            --sync_spam_after;
+            if (state == connected) sync_spam_after = 0; // connected again after the change
+        }
+        if (spam) sync_slot = 0;
         pkt.std.type = PACKET_TYPE_SYNC;
         OTA_Sync_s *sync = OtaIsFullRes ? &pkt.full.sync.sync : &pkt.std.sync;
         sync_last_sent = now_ms;
         const uint8_t ratio = update_tlm_ratio();
         sync->fhssIndex = fhss_index;
         sync->nonce = OtaNonce;
-        sync->rfRateEnum = cfg.rate_enum;
+        sync->rfRateEnum = rate;
         sync->switchEncMode = cfg.switch_mode & 1;
         sync->switchEncMode12 = cfg.switch_mode >> 1;
         sync->newTlmRatio = ratio - TLM_RATIO_NO_TLM;
@@ -238,9 +275,11 @@ void process_sync(const OTA_Sync_s *sync)
 {
     if (sync->UID4 != UID[4]) return;
     if ((sync->UID5 & ~MODELMATCH_MASK) != (UID[5] & ~MODELMATCH_MASK)) return;
-    // rx_main.cpp switches to the advertised rate; both ends here run one rate, so another is an error.
-    if (sync->rfRateEnum != cfg.rate_enum) { ++st.recv_bad; return; }
+    // Only the two configured rates exist here; another one would be an error.
+    if (sync->rfRateEnum != cfg.rate_enum && !(have_alt && sync->rfRateEnum == alt.rate_enum)) { ++st.recv_bad; return; }
     last_sync_ms = now_ms;
+    // ExpressLRS_nextAirRateIndex: loop() switches when it differs from the current rate.
+    rate_next = sync->rfRateEnum != cfg.rate_enum;
     const uint8_t ratio = sync->newTlmRatio + TLM_RATIO_NO_TLM;
     tlm_denom = ratio == TLM_RATIO_NO_TLM ? 1 : 1 << (8 + TLM_RATIO_NO_TLM - ratio);
     const bool matched = sync->UID5 == UID[5];
@@ -264,6 +303,7 @@ bool rx_receive(OTA_Packet_s *pkt)
 {
     if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return false; }
     ++st.recv_ok;
+    rf_multiplier = 10; // RFmodeCycleMultiplierSlow: a packet at this rate
 #if defined(MURMUR_ENCRYPT)
     // CRC-only SYNC/fragments cannot postpone control-link failsafe.
     if (pkt->std.type == PACKET_TYPE_RCDATA || pkt->std.type == PACKET_TYPE_DATA)
@@ -323,9 +363,24 @@ int send_tlm(uint8_t *buf)
 // rx_main.cpp loop(): timeouts and the tentative -> connected test
 void rx_loop()
 {
+    if (state != disconnected && rate_next) { // forced air rate change
+        lost_connection();
+        apply_alt_rate();
+        rate_next = false;
+        last_sync_ms = now_ms;
+    }
     if (state == tentative && now_ms - last_sync_ms > cfg.rx_lock_ms) {
         lost_connection();
         last_sync_ms = now_ms;
+        rf_last_cycled = now_ms;
+    }
+    // cycleRfMode(): before the first connection, try the other rate (only two exist here).
+    const uint32_t cycle_ms = 11U * cfg.fhss_channels * cfg.hop_interval * cfg.interval_us / 10000U;
+    if (have_alt && state != connected && !rf_locked && now_ms - rf_last_cycled > cycle_ms * rf_multiplier) {
+        rf_last_cycled = last_sync_ms = now_ms;
+        apply_alt_rate();
+        lq_reset();
+        rf_multiplier = 1;
     }
     if (state == connected && now_ms - last_valid_ms > cfg.disconnect_ms)
         lost_connection();
@@ -334,8 +389,10 @@ void rx_loop()
 #if defined(MURMUR_ENCRYPT)
         MurmurHasAuthenticatedData() && now_ms - last_valid_ms <= cfg.disconnect_ms &&
 #endif
-        lq_count() > 4)
+        lq_count() > 4) {
         state = connected;
+        rf_locked = true; // GotConnection(): lock-on-first-connection (the default)
+    }
 }
 #endif
 
@@ -367,12 +424,18 @@ void boot(uint32_t t)
     sync_last_sent = 0;
     sync_slot = 0;
     sync_spam = 0;
+    sync_spam_after = 0;
+    rate_pending = false;
     last_tlm_ms = 0;
     tx_listening = false;
 #else
     timer_running = false;
     last_valid_ms = last_sync_ms = t;
     model_match = false;
+    rate_next = false;
+    rf_locked = false;
+    rf_last_cycled = t;
+    rf_multiplier = 5; // RFmodeCycleMultiplierSlow / 2 at boot
     lq_reset();
 #endif
 #if defined(MURMUR_ENCRYPT)
@@ -470,6 +533,17 @@ void api_loop(uint32_t t)
     // tx_main.cpp loop(): announce a session change with sync spam (absent in older revisions).
     if (MurmurSessionChanged && MurmurSessionChanged()) sync_spam = 1;
 #endif
+    // CheckConfigChangePending()/ChangeRadioParams(): switch once the spam has gone out.
+    if (rate_pending && !sync_spam) {
+        rate_pending = false;
+        apply_alt_rate();
+        fhss_index = 0;
+        OtaNonce = 0;
+#if defined(MURMUR_ENCRYPT)
+        MurmurResetCounter();
+#endif
+        sync_spam_after = 10;
+    }
     update_connection();
 #else
     rx_loop();
@@ -495,6 +569,8 @@ void api_status(EpStatus *out)
 #if defined(SIM_TX)
     st.last_tlm_ms = last_tlm_ms;
 #endif
+    st.rate_enum = cfg.rate_enum;
+    st.interval_us = cfg.interval_us;
     *out = st;
 }
 
@@ -514,8 +590,58 @@ int api_forge_idle(uint8_t *buf)
 #endif
 }
 
+void api_set_alt_rate(const EpConfig *c) { alt = *c; have_alt = true; }
+
+void api_switch_rate()
+{
+#if defined(SIM_TX)
+    // SetSyncSpam() after a rate change in the Lua menu.
+    if (!have_alt || rate_pending) return;
+    rate_pending = true;
+    sync_spam = 3;
+    sync_spam_after = 10;
+#endif
+}
+
+void api_set_tlm(uint8_t tlm)
+{
+#if defined(SIM_TX)
+    cfg.tlm_configured = tlm;
+    sync_spam = 3; // the new ratio goes out with the next SYNCs
+#else
+    (void)tlm;
+#endif
+}
+
+int api_craft(uint8_t *buf, uint8_t nonce)
+{
+    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+    memcpy(&pkt, buf, cfg.packet_size);
+    const uint8_t own = OtaNonce;
+    OtaNonce = nonce;
+    OtaGeneratePacketCrc(&pkt);
+    OtaNonce = own;
+    memcpy(buf, &pkt, cfg.packet_size);
+    return cfg.packet_size;
+}
+
+void api_advance_epochs(uint32_t epochs)
+{
+#if defined(MURMUR_ENCRYPT)
+    // Uses only the public counter calls: the receive side moves forward through the
+    // resync, the send side one epoch per reset. Receive acquisition then relocks.
+    if (!epochs || !MurmurSessionReady()) return;
+    if (MurmurResyncCounter) MurmurResyncCounter(epochs * 256U);
+    else MurmurResetCounter();
+    for (uint32_t i = 1; i < epochs; ++i) MurmurResetCounter();
+#else
+    (void)epochs;
+#endif
+}
+
 const EpApi api = {api_init, api_reboot, api_slot, api_transmit, api_transmit2, api_channel,
-                   api_channel2, api_receive, api_loop, api_set_channels, api_status, api_forge_idle};
+                   api_channel2, api_receive, api_loop, api_set_channels, api_status, api_forge_idle,
+                   api_set_alt_rate, api_switch_rate, api_set_tlm, api_craft, api_advance_epochs};
 } // namespace
 
 EXPORT const EpApi *ep_get_api() { return &api; }

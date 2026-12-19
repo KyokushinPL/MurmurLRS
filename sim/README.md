@@ -68,3 +68,22 @@ The encryption key comes from `MURMUR_BINDING_PHRASE`, default the public CI fix
 | `downlink-loss` | Fixed random loss per direction for 10 minutes | `--dl-loss`, `--ul-loss`, `--seed` |
 
 Common options: `--firmware murmur|stock|both`, `--tlm N` (telemetry ratio enum, 0 = Std, 5 = 1:16), `--duration`, `--csv FILE` (timeline every 100 ms), `--json`.
+
+## Stress tests
+
+`--scenario faults` runs a fault schedule, one `--fault type,key=value,...` per fault (times in seconds; `./build/linksim --help` lists them all):
+
+| Fault | What happens |
+| --- | --- |
+| `loss,dir=up/dn/both,at,len,p` | random loss, or a full blackout with `p=1` |
+| `burst,dir,at,len,good,bad` | link flapping at range edge: lossless and dead periods with these mean lengths |
+| `reboot,end=tx/rx,at[,len,every]` | one restart, or a brownout loop |
+| `stall,end,kind=loop/cpu,at,len` | main loop blocked (flash write, Lua), or no timer and radio at all |
+| `rate,at[,len]` and `tlm,at,value[,len]` | air rate or telemetry ratio change from the radio menu (`--alt-rate` names the second rate) |
+| `epoch,at,value` | fast-forward the encryption counters to just before exhaustion |
+| `junk,dir,at,len,p[,crc=0]` | noise decoded instead of packets, with a valid checksum unless `crc=0` |
+| `pilot2,at,len,db` | a second ELRS link on the same band, this many dB stronger |
+
+`--ppm-tx`, `--ppm-rx` set crystal error and `--ms-offset` starts `millis()` near its wrap. The JSON output lists each fault as it happened and every control gap over 500 ms.
+
+`python3 -I stress.py --builds name=dir,...` runs seven families (flapping, reboots at every handshake step, stalls, rate changes, clock, noise, and a random soak with pass/fail rules) on each build and stock, and writes `results/stress.md`: reconnect time after each fault (typical, 95th percentile, worst), runs that never reconnect, unexplained gaps, bad RC frames and failsafes, with a command to reproduce every failure. About a minute on 4 cores.

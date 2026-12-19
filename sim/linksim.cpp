@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -64,7 +66,59 @@ struct Options {
     int tlm = 0;           // expresslrs_tlm_ratio_e, 0 = Std
     unsigned seed = 1;
     bool json = false;
+    std::vector<std::string> faults; // --fault specs, see usage()
+    std::string alt_rate;            // second air rate for "rate" faults
+    double ppm_tx = 0, ppm_rx = 0;   // crystal error of each end's millis()
+    uint64_t ms_offset = 0;          // both ends' millis() start here (wrap tests)
+    long fault_seed = -1;            // random fault patterns (bursts); default: --seed
 };
+
+// A scheduled fault (--fault type,key=value,...). Times in seconds.
+struct Fault {
+    std::string type;
+    int dir = 2;               // up, dn, both
+    int end = 1;               // tx, rx
+    double at = 0, len = 0, p = 1, good = 1, bad = 0.5, db = 6, every = 0;
+    int value = 0;
+    bool cpu = false, crc = true;
+    std::map<std::string, std::string> extra; // keys only a plugin knows
+    // runtime
+    std::mt19937_64 rng;
+    bool bad_state = false, done = false, done2 = false, logged = false;
+    double next_toggle = 0, next_fire = 0, bad_start = 0;
+};
+
+Fault parse_fault(const std::string &spec, unsigned seed, int index)
+{
+    Fault f;
+    std::string item;
+    size_t pos = 0;
+    bool first = true;
+    while (pos <= spec.size()) {
+        const size_t comma = spec.find(',', pos);
+        item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        pos = comma == std::string::npos ? spec.size() + 1 : comma + 1;
+        if (first) { f.type = item; first = false; continue; }
+        const size_t eq = item.find('=');
+        const std::string k = item.substr(0, eq), v = eq == std::string::npos ? "" : item.substr(eq + 1);
+        if (k == "dir") f.dir = v == "up" ? 0 : v == "dn" ? 1 : 2;
+        else if (k == "end") f.end = v == "tx" ? 0 : 1;
+        else if (k == "at") f.at = atof(v.c_str());
+        else if (k == "len") f.len = atof(v.c_str());
+        else if (k == "p") f.p = atof(v.c_str());
+        else if (k == "good") f.good = atof(v.c_str());
+        else if (k == "bad") f.bad = atof(v.c_str());
+        else if (k == "db") f.db = atof(v.c_str());
+        else if (k == "every") f.every = atof(v.c_str());
+        else if (k == "value") f.value = atoi(v.c_str());
+        else if (k == "kind") f.cpu = v == "cpu";
+        else if (k == "crc") f.crc = atoi(v.c_str()) != 0;
+        else f.extra[k] = v;
+    }
+    f.rng.seed((uint64_t)seed * 2654435761ULL + (uint64_t)index * 40503ULL + 1);
+    f.next_fire = f.at;
+    return f;
+}
 
 struct Endpoint {
     const EpApi *api = nullptr;
@@ -80,14 +134,38 @@ std::string exe_dir()
     return s.substr(0, s.rfind('/'));
 }
 
-Endpoint load(const std::string &dir, const std::string &file)
+Endpoint load_path(const std::string &path)
 {
-    const std::string path = (dir.empty() ? exe_dir() : dir) + "/" + file;
     void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) { fprintf(stderr, "dlopen %s: %s\n", path.c_str(), dlerror()); exit(2); }
     auto get = reinterpret_cast<EpGetApi>(dlsym(h, "ep_get_api"));
     if (!get) { fprintf(stderr, "%s has no ep_get_api\n", path.c_str()); exit(2); }
     return Endpoint{get()};
+}
+
+Endpoint load(const std::string &dir, const std::string &file)
+{
+    return load_path((dir.empty() ? exe_dir() : dir) + "/" + file);
+}
+
+// A private copy of an endpoint library, with its own firmware globals (a library
+// loaded twice from one path would share them).
+Endpoint load_copy(const std::string &file)
+{
+    const std::string src = exe_dir() + "/" + file;
+    char path[] = "/tmp/linksim-ep-XXXXXX";
+    const int out = mkstemp(path);
+    FILE *in = fopen(src.c_str(), "rb");
+    if (out < 0 || !in) { fprintf(stderr, "cannot copy %s\n", src.c_str()); exit(2); }
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+        if (write(out, buf, n) != (ssize_t)n) { fprintf(stderr, "cannot copy %s\n", src.c_str()); exit(2); }
+    fclose(in);
+    close(out);
+    Endpoint e = load_path(path);
+    unlink(path);
+    return e;
 }
 
 const SimRate *find_rate(const char *family, const char *rate)
@@ -106,7 +184,17 @@ struct Result {
     uint32_t channel_errors = 0;
     double longest_gap_ms = 0, no_control_s = 0, recovery_s = -1, loss_km = -1, first_rc_s = -1;
     double up_ok = 0, down_ok = 0, tlm_accepted = 0;
+    std::vector<std::pair<double, double>> gaps; // control gaps over 500 ms: last frame, next frame (-1: none)
+    bool end_connected = false;                  // RX connected, both ends keyed, RC flowing at the end
+    struct Event { std::string type; double start, end; };
+    std::vector<Event> events;                   // faults as they happened (burst dead periods, reboots, ...)
 };
+
+// Optional extra fault types: build with -DSIM_PLUGIN='"file.h"' defining a Plugin
+// with fault() and exchange() hooks.
+#ifdef SIM_PLUGIN
+#include SIM_PLUGIN
+#endif
 
 class Sim {
 public:
@@ -142,6 +230,64 @@ public:
             memcpy(c.uid, uid, 6);
             c.seed = (uint64_t)o.seed * 1000003ULL + i * 7919ULL + (murmur ? 17 : 0);
             (i == 0 ? tx_ : rx_).api->init(&c);
+            if (i == 0) tx_cfg_ = c;
+            if (!o.alt_rate.empty()) {
+                const SimRate *ar = find_rate(i == 0 ? p.tx_family : p.rx_family, o.alt_rate.c_str());
+                if (ar->band != r->band) { fprintf(stderr, "--alt-rate must be in the same band\n"); exit(2); }
+                EpConfig a = c;
+                a.interval_us = ar->interval_us;
+                a.hop_interval = ar->hop_interval;
+                a.packet_size = ar->packet_size;
+                a.tlm_default = ar->tlm_default;
+                a.rate_enum = ar->enum_rate;
+                a.switch_mode = ar->packet_size == 13 ? 2 : 0;
+                a.disconnect_ms = ar->disconnect_ms;
+                a.rx_lock_ms = ar->rx_lock_ms;
+                a.sync_disconnected_ms = ar->sync_disconnected_ms;
+                a.sync_connected_ms = ar->sync_connected_ms;
+                (i == 0 ? tx_ : rx_).api->set_alt_rate(&a);
+                alt_enum_ = ar->enum_rate;
+                alt_size_ = ar->packet_size;
+            }
+        }
+        ppm_[0] = o.ppm_tx;
+        ppm_[1] = o.ppm_rx;
+        bool need_attacker = false, need_pilot = false;
+        for (size_t i = 0; i < o.faults.size(); ++i) {
+            faults_.push_back(parse_fault(o.faults[i], o.fault_seed >= 0 ? (unsigned)o.fault_seed : o.seed, (int)i));
+            need_attacker |= faults_.back().type == "junk";
+            need_pilot |= faults_.back().type == "pilot2";
+        }
+#ifdef SIM_PLUGIN
+        need_attacker = true;
+#endif
+        if (need_attacker) {
+            // A stock TX with the same UID but no binding phrase: makes CRC-valid noise.
+            attacker_ = load_copy("ep_tx_stock.so");
+            attacker_.api->init(&tx_cfg_);
+            attacker_len_ = tx_cfg_.packet_size;
+        }
+        if (need_pilot) {
+            // Another pilot's link nearby: its own UID, on another rate of the same band.
+            const SimRate *fr = nullptr;
+            for (unsigned i = 0; i < sim_rate_count && !fr; ++i)
+                if (!strcmp(sim_rates[i].family, p.tx_family) && sim_rates[i].band == up_->band &&
+                    sim_rates[i].interval_us != up_->interval_us && sim_rates[i].num_sends == 1)
+                    fr = &sim_rates[i];
+            if (!fr) fr = up_;
+            pilot_ = load_copy("ep_tx_stock.so");
+            EpConfig c = tx_cfg_;
+            c.interval_us = fr->interval_us;
+            c.hop_interval = fr->hop_interval;
+            c.packet_size = fr->packet_size;
+            c.tlm_default = fr->tlm_default;
+            c.rate_enum = fr->enum_rate;
+            c.switch_mode = fr->packet_size == 13 ? 2 : 0;
+            const uint8_t uid[6] = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc};
+            memcpy(c.uid, uid, 6);
+            c.seed ^= 0x5eed;
+            pilot_.api->init(&c);
+            pilot_interval_ = fr->interval_us;
         }
     }
 
@@ -167,13 +313,12 @@ public:
             if (sc == "blackout" || sc == "full-blackout" || sc == "forged-idle") duration = o_.start + o_.length + 20;
             else if (sc == "range") duration = 600;
             else if (sc == "downlink-loss") duration = 600;
+            else if (sc == "faults") duration = std::max(30.0, last_fault_end() + 20);
             else duration = o_.start + 30;
         }
         const bool geometry = sc == "range";
         const double max_km = o_.max_km > 0 ? o_.max_km : 1.3 * uplink_limit_km();
-        const uint32_t interval = up_->interval_us;
-        const uint64_t slots = (uint64_t)(duration * 1e6 / interval);
-        const int loops = std::max<int>(1, interval / 1000);
+        const uint64_t duration_us = (uint64_t)(duration * 1e6);
         std::normal_distribution<double> norm(0, 1);
         std::uniform_real_distribution<double> uni(0, 1);
         double shadow = 0, next_shadow = 0, next_branch = 0;
@@ -181,16 +326,33 @@ public:
         bool rebooted = false, in_gap = false, have_rc = false;
         double next_csv = 0;
         uint32_t ch[16];
+        EpStatus rs = {}, ts = {};
+        tx_.api->status(&ts);
+        rx_.api->status(&rs);
+        uint64_t t_us = 0, f_us = 0; // our slot clock, second pilot's slot clock
+        uint8_t f_pkt[16];
+        int f_len = 0, f_ch = -1;
 
-        for (uint64_t k = 0; k < slots; ++k) {
-            const double t = k * (double)interval / 1e6;
-            const uint32_t ms = (uint32_t)(k * (uint64_t)interval / 1000);
+        for (;;) {
+            const uint32_t interval = ts.interval_us ? ts.interval_us : up_->interval_us;
+            if (t_us + interval > duration_us) break; // whole slots only
+            const double t = t_us / 1e6;
+            const uint32_t ms = (uint32_t)(t_us / 1000);
             const bool window = t >= o_.start && t < o_.start + o_.length;
+            const bool last = t_us + 2 * (uint64_t)interval > duration_us;
+            // Endpoint clocks: millis() with crystal error and an optional starting offset (wrap tests).
+            auto ems = [&](int e, uint64_t us) -> uint32_t {
+                const uint64_t local_us = us + (uint64_t)(int64_t)(us * ppm_[e] * 1e-6);
+                return (uint32_t)(local_us / 1000 + o_.ms_offset);
+            };
+            const uint32_t ms_tx = ems(0, t_us), ms_rx = ems(1, t_us);
 
             if (!rebooted && t >= o_.start && (sc == "rxreboot" || sc == "txreboot")) {
-                (sc == "rxreboot" ? rx_ : tx_).api->reboot(ms);
+                if (sc == "rxreboot") rx_.api->reboot(ms_rx);
+                else tx_.api->reboot(ms_tx);
                 rebooted = true;
             }
+            const FaultEffects fx = apply_faults(t, interval, ms_tx, ms_rx, ts, rs);
             if (geometry && t >= next_shadow) {
                 const double a = exp(-0.1 / o_.shadow_tau);
                 shadow = a * shadow + sqrt(1 - a * a) * o_.shadow_db * norm(rng_);
@@ -215,62 +377,107 @@ public:
             ch[4] = 1811;
             tx_.api->set_channels(ch);
 
-            tx_.api->slot(ms);
-            rx_.api->slot(ms);
+            // A CPU stall (interrupts off) skips the slot timer: the endpoint misses this slot.
+            if (!fx.cpu_stall[0]) tx_.api->slot(ms_tx);
+            if (!fx.cpu_stall[1]) rx_.api->slot(ms_rx);
             uint8_t up[16], up2[16], dn[16], dn2[16];
-            const int nu = tx_.api->transmit(up);
-            const int nd = rx_.api->transmit(dn);
+            const int nu = fx.cpu_stall[0] ? 0 : tx_.api->transmit(up);
+            const int nd = fx.cpu_stall[1] ? 0 : rx_.api->transmit(dn);
             const bool nu2 = nu && tx_.api->transmit2(up2);
             const bool nd2 = nd && rx_.api->transmit2(dn2);
+            // Second pilot: its own TX on its own slot clock; the packet in the air now.
+            if (pilot_.api) {
+                while (f_us <= t_us) {
+                    pilot_.api->slot((uint32_t)(f_us / 1000));
+                    f_len = pilot_.api->transmit(f_pkt);
+                    f_ch = pilot_.api->channel();
+                    f_us += pilot_interval_;
+                }
+            }
+            // Receivers listen on the sender's air rate only.
+            const bool same_rate = ts.rate_enum == rs.rate_enum;
             // One RF trial per receiving radio. Branch k of a direction uses slow-fade
             // branch[k] (uplink) or branch[2 + k] (downlink); Gemini branch 1 is the
             // second frequency. Delivery also needs the radio on the sender's channel.
             auto trial = [&](bool uplink, int k) {
                 const bool second = su_.gemini && k == 1;
                 const double m = uplink ? (second ? m_up_b : m_up) : (second ? m_dn_b : m_dn);
+                if (fx.lost[uplink ? 0 : 1]) return false;
+                if (fx.loss_p[uplink ? 0 : 1] > 0 && uni(rng_) < fx.loss_p[uplink ? 0 : 1]) return false;
                 if (sc == "downlink-loss") return uni(rng_) >= (uplink ? o_.ul_loss : o_.dl_loss);
                 if (window && (sc == "full-blackout" || (!uplink && (sc == "blackout" || sc == "forged-idle")))) return false;
                 const double fade = geometry ? branch[(uplink ? 0 : 2) + k] + o_.fast_db * norm(rng_) : 0;
                 return uni(rng_) < 1 / (1 + exp(-(m + fade)));
             };
-            auto exchange = [&](bool uplink, const uint8_t *a, const uint8_t *b, const Endpoint &to,
+            auto exchange = [&](bool uplink, const uint8_t *a, const uint8_t *b, int len, const Endpoint &to,
                                 const Endpoint &from, uint32_t &sent, uint32_t &got) {
                 const int branches = uplink ? su_.rx_branches : su_.tx_branches;
                 const uint8_t *pkt[2] = {nullptr, nullptr};
                 bool rf = false;
                 for (int k = 0; k < branches; ++k) {
                     if (uplink && su_.rx_switch && k != rx_ant_) continue;
-                    if (!trial(uplink, k)) continue;
-                    rf = true;
                     const bool second = su_.gemini && k == 1;
-                    const bool on = second ? to.api->channel2() == from.api->channel2()
-                                           : to.api->channel() == from.api->channel();
-                    if (on) pkt[k] = second ? b : a;
+                    const int to_ch = second ? to.api->channel2() : to.api->channel();
+                    if (trial(uplink, k) && same_rate) {
+                        rf = true;
+                        const bool on = to_ch == (second ? from.api->channel2() : from.api->channel());
+                        if (on) pkt[k] = second ? b : a;
+                    }
+                    // Second pilot on the same channel: the stronger packet is captured
+                    // (3 dB), otherwise both are lost.
+                    if (fx.pilot2 && f_len && f_ch == to_ch) {
+                        if (fx.pilot2_db >= 3) pkt[k] = f_pkt;
+                        else if (fx.pilot2_db > -3) pkt[k] = nullptr;
+                    }
                 }
                 if (uplink && su_.rx_switch && !rf) rx_ant_ ^= 1; // updateDiversity(): switch after a miss
                 ++sent;
-                if (pkt[0] || pkt[1]) ++got; // delivered: RF success on the sender's channel
+                if (rf && (pkt[0] == a || pkt[0] == b || pkt[1] == a || pkt[1] == b)) ++got;
+                // Noise decoded instead of the genuine packet.
+                const int d = uplink ? 0 : 1;
+                if (fx.junk_p[d] > 0 && uni(rng_) < fx.junk_p[d]) {
+                    for (int i = 0; i < len; ++i) junk_[i] = (uint8_t)(rng_() & 0xFF);
+                    if (fx.junk_crc[d] && attacker_.api && same_rate && len == attacker_len_) {
+                        EpStatus victim;
+                        to.api->status(&victim);
+                        attacker_.api->craft(junk_, victim.nonce);
+                    }
+                    pkt[0] = junk_;
+                    pkt[1] = nullptr;
+                }
+#ifdef SIM_PLUGIN
+                plugin_.exchange(*this, uplink, a, len, to, from, t, pkt);
+#endif
                 if (pkt[0] && pkt[1] && !getenv("SIM_FIXED_ORDER") && uni(rng_) < 0.5) std::swap(pkt[0], pkt[1]); // which IRQ fires first
                 if (!pkt[0]) std::swap(pkt[0], pkt[1]);
-                if (pkt[0]) to.api->receive(pkt[0], pkt[1], ms);
+                if (pkt[0]) to.api->receive(pkt[0], pkt[1], uplink ? ms_rx : ms_tx);
             };
-            if (nu && !nd) exchange(true, up, nu2 ? up2 : up, rx_, tx_, up_sent, up_got);
-            if (nd && !nu) exchange(false, dn, nd2 ? dn2 : dn, tx_, rx_, dn_sent, dn_got);
+            const bool rx_listens = !fx.cpu_stall[1], tx_listens = !fx.cpu_stall[0];
+            if (nu && !nd && rx_listens) exchange(true, up, nu2 ? up2 : up, nu, rx_, tx_, up_sent, up_got);
+            if (nd && !nu && tx_listens) exchange(false, dn, nd2 ? dn2 : dn, nd, tx_, rx_, dn_sent, dn_got);
             // Attacker: while the real downlink is jammed, answer every TX listening slot
             // with a forged idle envelope (it needs only the CRC seed, sent in clear in SYNC).
             if (sc == "forged-idle" && window && !nu) {
                 uint8_t f[16];
-                if (rx_.api->forge_idle(f)) tx_.api->receive(f, nullptr, ms);
+                if (rx_.api->forge_idle(f)) tx_.api->receive(f, nullptr, ms_tx);
             }
+            const int loops = std::max<int>(1, interval / 1000);
             for (int i = 0; i < loops; ++i) {
-                const uint32_t lm = (uint32_t)((k * (uint64_t)interval + (uint64_t)i * interval / loops) / 1000);
-                tx_.api->loop(lm);
-                rx_.api->loop(lm);
+                const uint64_t lus = t_us + (uint64_t)i * interval / loops;
+                if (!fx.loop_stall[0]) tx_.api->loop(ems(0, lus));
+                if (!fx.loop_stall[1]) rx_.api->loop(ems(1, lus));
             }
 
-            EpStatus rs, ts;
-            rx_.api->status(&rs);
-            tx_.api->status(&ts);
+            {
+                const bool keyed = ts.session_ready && rs.session_ready;
+                rx_.api->status(&rs);
+                tx_.api->status(&ts);
+                // The planned rekey when the fast-forwarded counters run out.
+                if (epoch_armed_ && keyed && !(ts.session_ready && rs.session_ready)) {
+                    events_.push_back({"epoch-rekey", t, t});
+                    epoch_armed_ = false;
+                }
+            }
             if (getenv("SIM_TRACE") && t >= o_.start - 0.05) {
                 static int pst = -1, prd = -1, pts = -1, ptr = -1, ptd = -1; static uint32_t pss = 0, prs = 0, prc = 0;
                 const bool first_rc = rs.rc_frames && !prc;
@@ -288,9 +495,15 @@ public:
             if (rs.rc_frames != last_frames && rs.rc_frames != 0) {
                 // CH1-12 are carried in the 8- and 13-byte modes used here. CH1-4 are full
                 // resolution; on 8-byte packets the arm and aux switches are quantised (up to 19).
+                const uint8_t size = ts.rate_enum == alt_enum_ ? alt_size_ : up_->packet_size;
+                // After a rate switch the aux channels refill at the new packing: skip 1 s.
+                if (ts.rate_enum != last_rate_) { last_rate_ = ts.rate_enum; rate_switch_s_ = t; }
+                if (t - rate_switch_s_ >= 1.0)
                 for (int i = 0; i < 12; ++i)
-                    if (std::abs((int)rs.channels[i] - (int)ch[i]) > (i < 4 || up_->packet_size == 13 ? 3 : 24)) {
+                    if (std::abs((int)rs.channels[i] - (int)ch[i]) > (i < 4 || size == 13 ? 3 : 24)) {
                         ++res.channel_errors;
+                        if (getenv("SIM_TRACE_BAD"))
+                            printf("t=%.3f bad CH%d got %u sent %u (rate %u)\n", t, i + 1, rs.channels[i], ch[i], ts.rate_enum);
                         break;
                     }
                 res.rc_frames += rs.rc_frames > last_frames ? rs.rc_frames - last_frames : rs.rc_frames;
@@ -301,6 +514,7 @@ public:
                     if (gap > 500) {
                         ++res.gaps_over_500;
                         res.no_control_s += gap / 1000.0;
+                        res.gaps.push_back({last_rc_ms / 1000.0, t});
                         if ((sc == "blackout" || sc == "forged-idle") && res.recovery_s < 0 && t >= o_.start + o_.length)
                             res.recovery_s = t - (o_.start + o_.length);
                     }
@@ -325,25 +539,132 @@ public:
                         ts.tlm_denom, rs.tlm_denom);
                 next_csv += 0.1;
             }
-            if (k + 1 == slots) {
+            if (last) {
                 // A gap still open at the end counts too.
                 if (have_rc && ms - last_rc_ms > 500) {
                     const double gap = ms - last_rc_ms;
                     if (gap > res.longest_gap_ms) res.longest_gap_ms = gap;
                     ++res.gaps_over_500;
                     res.no_control_s += gap / 1000.0;
+                    res.gaps.push_back({last_rc_ms / 1000.0, -1});
                 }
                 res.failsafes = rs.lost_connections;
                 res.tlm_accepted = dn_got ? 100.0 * ts.recv_ok / dn_got : 0;
                 res.key_drops = ts.key_drops;
                 res.sessions = ts.sessions;
+                res.end_connected = rs.state == 0 && ts.session_ready && rs.session_ready && have_rc && ms - last_rc_ms <= 500;
+                for (auto &f : faults_)
+                    if (f.type == "burst" && f.bad_state) events_.push_back({"burst", f.bad_start, -1});
+                res.events = events_;
             }
+            t_us += interval;
         }
         res.up_ok = up_sent ? 100.0 * up_got / up_sent : 0;
         res.down_ok = dn_sent ? 100.0 * dn_got / dn_sent : 0;
         (void)max_km;
         return res;
     }
+
+    // ---------------------------------------------------------------- faults
+    struct FaultEffects {
+        bool lost[2] = {false, false};        // direction fully lost (blackout, burst in its bad state)
+        double loss_p[2] = {0, 0};            // extra random loss per direction
+        bool cpu_stall[2] = {false, false};   // TX, RX: no slot timer, no radio
+        bool loop_stall[2] = {false, false};  // TX, RX: main loop blocked
+        double junk_p[2] = {0, 0};            // per direction: noise decoded instead of the packet
+        bool junk_crc[2] = {false, false};    // noise with a valid outer checksum
+        bool pilot2 = false;
+        double pilot2_db = 0;
+    };
+
+    double last_fault_end() const
+    {
+        double e = 0;
+        for (const auto &f : faults_) e = std::max(e, f.at + f.len);
+        return e;
+    }
+
+    FaultEffects apply_faults(double t, uint32_t interval, uint32_t ms_tx, uint32_t ms_rx, const EpStatus &ts, const EpStatus &rs)
+    {
+        FaultEffects fx;
+        for (auto &f : faults_) {
+            const bool active = t >= f.at && t < f.at + f.len;
+            if (active && !f.logged && (f.type == "loss" || f.type == "stall" || f.type == "junk" || f.type == "pilot2")) {
+                f.logged = true;
+                const std::string name = f.type == "stall" ? std::string(f.cpu ? "cpu-stall-" : "loop-stall-") + (f.end == 0 ? "tx" : "rx")
+                                                           : f.type;
+                events_.push_back({name, f.at, f.at + f.len});
+            }
+            auto dirs = [&](auto fn) { if (f.dir != 1) fn(0); if (f.dir != 0) fn(1); };
+            if (f.type == "loss" && active) {
+                dirs([&](int d) { if (f.p >= 1) fx.lost[d] = true; else fx.loss_p[d] = std::max(fx.loss_p[d], f.p); });
+            } else if (f.type == "burst" && active) {
+                // Gilbert-Elliott: good and bad periods with exponential lengths (means good/bad s).
+                if (t >= f.next_toggle) {
+                    if (f.next_toggle > 0) {
+                        f.bad_state = !f.bad_state;
+                        if (f.bad_state) f.bad_start = t;
+                        else events_.push_back({"burst", f.bad_start, t});
+                    }
+                    std::exponential_distribution<double> e(1.0 / (f.bad_state ? f.bad : f.good));
+                    f.next_toggle = (f.next_toggle > 0 ? f.next_toggle : t) + e(f.rng);
+                }
+                if (f.bad_state) dirs([&](int d) { fx.lost[d] = true; });
+            } else if (f.type == "burst" && f.bad_state && !active) {
+                f.bad_state = false; // window over: the link comes back
+                events_.push_back({"burst", f.bad_start, t});
+            } else if (f.type == "reboot") {
+                // One reboot at `at`, or one every `every` seconds through the window (brownouts).
+                while (!f.done && t >= f.next_fire) {
+                    (f.end == 0 ? tx_ : rx_).api->reboot(f.end == 0 ? ms_tx : ms_rx);
+                    events_.push_back({f.end == 0 ? "reboot-tx" : "reboot-rx", t, t});
+                    f.next_fire = f.every > 0 ? f.next_fire + f.every : 1e18;
+                    if (f.next_fire >= f.at + std::max(f.len, 1e-9)) f.done = true;
+                }
+            } else if (f.type == "stall" && active) {
+                (f.cpu ? fx.cpu_stall : fx.loop_stall)[f.end] = true;
+            } else if (f.type == "rate") {
+                if (!f.done && t >= f.at) { tx_.api->switch_rate(); f.done = true; events_.push_back({"rate", t, t}); }
+                if (f.len > 0 && !f.done2 && t >= f.at + f.len) {
+                    tx_.api->switch_rate();
+                    f.done2 = true;
+                    events_.push_back({"rate", t, t});
+                }
+            } else if (f.type == "tlm") {
+                if (!f.done && t >= f.at) { tx_.api->set_tlm((uint8_t)f.value); f.done = true; events_.push_back({"tlm", t, t}); }
+                if (f.len > 0 && !f.done2 && t >= f.at + f.len) {
+                    tx_.api->set_tlm((uint8_t)o_.tlm);
+                    f.done2 = true;
+                    events_.push_back({"tlm", t, t});
+                }
+            } else if (f.type == "epoch") {
+                // Fast-forward both ends' counters so the send epoch runs out about `value` epochs later.
+                if (!f.done && t >= f.at && ts.session_ready && rs.session_ready) {
+                    const uint32_t n = 0xFFFF00U - (uint32_t)f.value;
+                    tx_.api->advance_epochs(n);
+                    rx_.api->advance_epochs(n);
+                    f.done = true;
+                    events_.push_back({"epoch", t, t});
+                    epoch_armed_ = true;
+                }
+            } else if (f.type == "junk" && active) {
+                dirs([&](int d) { fx.junk_p[d] = f.p; fx.junk_crc[d] = f.crc; });
+            } else if (f.type == "pilot2" && active) {
+                fx.pilot2 = true;
+                fx.pilot2_db = f.db;
+            }
+#ifdef SIM_PLUGIN
+            else plugin_.fault(*this, f, t, active);
+#endif
+        }
+        (void)interval;
+        return fx;
+    }
+
+    const Endpoint &tx() const { return tx_; }
+    const Endpoint &rx() const { return rx_; }
+    const Endpoint &attacker() const { return attacker_; }
+    std::mt19937_64 &rng() { return rng_; }
 
 private:
     const Options &o_;
@@ -357,7 +678,43 @@ private:
     const SimRate *up_, *rx_rate_;
     Endpoint tx_, rx_;
     double tx_dbm_, rx_dbm_;
+    EpConfig tx_cfg_ = {};
+    std::vector<Fault> faults_;
+    std::vector<Result::Event> events_;
+    bool epoch_armed_ = false;
+    double ppm_[2] = {0, 0};
+    uint8_t alt_enum_ = 0xFF, alt_size_ = 0, last_rate_ = 0xFF;
+    double rate_switch_s_ = -10;
+    Endpoint attacker_, pilot_;
+    int attacker_len_ = 0;
+    uint32_t pilot_interval_ = 0;
+    uint8_t junk_[16] = {};
+#ifdef SIM_PLUGIN
+    Plugin plugin_;
+#endif
 };
+
+std::string gap_list(const Result &r)
+{
+    std::string s;
+    char buf[64];
+    for (const auto &g : r.gaps) {
+        snprintf(buf, sizeof(buf), "%s[%.3f,%.3f]", s.empty() ? "" : ",", g.first, g.second);
+        s += buf;
+    }
+    return s;
+}
+
+std::string event_list(const Result &r)
+{
+    std::string s;
+    char buf[96];
+    for (const auto &e : r.events) {
+        snprintf(buf, sizeof(buf), "%s[\"%s\",%.3f,%.3f]", s.empty() ? "" : ",", e.type.c_str(), e.start, e.end);
+        s += buf;
+    }
+    return s;
+}
 
 void usage()
 {
@@ -366,7 +723,18 @@ void usage()
          "        [--tlm N] [--max-km KM] [--env-loss DB] [--tx-dbm DBM] [--rx-dbm DBM]\n"
          "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]\n"
          "        [--setup single|switch|true|gemini|xband] [--family F --rate RATE_...] [--lib-dir DIR]\n"
-         "        [--tx-family F] [--rx-family F]");
+         "        [--tx-family F] [--rx-family F]\n"
+         "        [--scenario faults] [--fault SPEC]... [--fault-seed N] [--alt-rate RATE_...] [--ppm-tx N] [--ppm-rx N] [--ms-offset MS]\n"
+         "Fault SPEC is type,key=value,... with at=S len=S (seconds), e.g.\n"
+         "  loss,dir=up|dn|both,p=P         random loss, p=1 is a blackout\n"
+         "  burst,dir=..,good=S,bad=S       link flapping: lossless and dead periods with these mean lengths\n"
+         "  reboot,end=tx|rx[,every=S]      one reboot at `at`, or one every S seconds for len (brownouts)\n"
+         "  stall,end=tx|rx,kind=loop|cpu   main loop blocked, or CPU frozen (slot timer and radio too)\n"
+         "  rate                            TX switches to --alt-rate at `at` (and back after len)\n"
+         "  tlm,value=N                     TX telemetry ratio set to N (restored after len)\n"
+         "  epoch,value=N                   counters fast-forwarded so they run out about N epochs later\n"
+         "  junk,dir=..,p=P[,crc=0|1]       noise decoded instead of the packet; crc=1: valid outer checksum\n"
+         "  pilot2,db=D                     second pilot's link nearby, D dB stronger than ours at our radios");
 }
 
 } // namespace
@@ -402,6 +770,12 @@ int main(int argc, char **argv)
         else if (a == "--rate") o.rate = next();
         else if (a == "--lib-dir") o.lib_dir = next();
         else if (a == "--json") o.json = true;
+        else if (a == "--fault") o.faults.push_back(next());
+        else if (a == "--alt-rate") o.alt_rate = next();
+        else if (a == "--ppm-tx") o.ppm_tx = atof(next());
+        else if (a == "--ppm-rx") o.ppm_rx = atof(next());
+        else if (a == "--ms-offset") o.ms_offset = strtoull(next(), nullptr, 0);
+        else if (a == "--fault-seed") o.fault_seed = atol(next());
         else if (a == "--list") {
             for (const auto &p : presets) printf("%-16s %s\n", p.name, p.description);
             for (const auto &su : setups) printf("setup %-10s %s\n", su.name, su.description);
@@ -456,11 +830,11 @@ int main(int argc, char **argv)
                    "\"no_control_s\":%.2f,\"rx_failsafes\":%u,\"tx_key_drops\":%u,\"sessions\":%u,"
                    "\"recovery_s\":%.2f,\"loss_km\":%.2f,\"first_rc_s\":%.2f,\"uplink_ok_pct\":%.1f,"
                    "\"downlink_ok_pct\":%.1f,\"tlm_accepted_pct\":%.1f,\"channel_errors\":%u,"
-                   "\"uplink_limit_km\":%.2f,\"downlink_limit_km\":%.2f}\n",
+                   "\"uplink_limit_km\":%.2f,\"downlink_limit_km\":%.2f,\"end_connected\":%s,\"gaps\":[%s],\"events\":[%s]}\n",
                    preset->name, preset->tx_family, preset->rx_family, setup->name, o.scenario.c_str(), r.firmware.c_str(), o.tlm, o.seed, r.rc_frames, r.expected,
                    r.longest_gap_ms, r.gaps_over_500, r.no_control_s, r.failsafes, r.key_drops, r.sessions,
                    r.recovery_s, r.loss_km, r.first_rc_s, r.up_ok, r.down_ok, r.tlm_accepted, r.channel_errors,
-                   sim.uplink_limit_km(), sim.downlink_limit_km());
+                   sim.uplink_limit_km(), sim.downlink_limit_km(), r.end_connected ? "true" : "false", gap_list(r).c_str(), event_list(r).c_str());
         } else {
             printf("%s | %s | %s | %s\n", preset->description, setup->description, o.scenario.c_str(),
                    r.firmware.c_str());
@@ -472,6 +846,10 @@ int main(int argc, char **argv)
                    r.up_ok, r.down_ok, r.channel_errors);
             printf("  telemetry accepted    %.1f%% of received downlink slots\n", r.tlm_accepted);
             if (r.recovery_s >= 0) printf("  recovery              %.2f s\n", r.recovery_s);
+            if (!o.faults.empty() || !r.end_connected) {
+                printf("  connected at the end  %s\n", r.end_connected ? "yes" : "NO");
+                if (!r.gaps.empty()) printf("  gaps over 500 ms      %s (s, -1 = never ended)\n", gap_list(r).c_str());
+            }
             if (o.scenario == "range")
                 printf("  control lost at       %.2f km (uplink limit %.2f km, downlink limit %.2f km)\n",
                        r.loss_km, sim.uplink_limit_km(), sim.downlink_limit_km());
