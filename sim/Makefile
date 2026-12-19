@@ -1,6 +1,7 @@
 # MurmurLRS link simulator.
 #   make            build the simulator and the four endpoints
-#   make bench      run the benchmark matrix (see run_benchmarks.py)
+#   make baseline   build MurmurLRS endpoints from BASE_REF (default master) for comparison
+#   make bench      build both and run the benchmarks (see run_benchmarks.py)
 # The encryption key comes from MURMUR_BINDING_PHRASE, default the public CI fixture.
 
 SRC     := ../src
@@ -59,10 +60,18 @@ $(BUILD)/linksim: linksim.cpp endpoint_api.h $(GEN)/sim_tables.h
 	@mkdir -p $(BUILD)
 	$(CXX) -std=c++17 -O2 -g -Wall -I$(GEN) -I. linksim.cpp -ldl -o $@
 
-bench: all
+# Endpoints built from another revision (default master) for before/after runs.
+BASE_REF ?= master
+baseline:
+	rm -rf $(BUILD)/baseline-src $(BUILD)/baseline && mkdir -p $(BUILD)/baseline-src
+	git -C .. archive $(BASE_REF) src | tar -x -C $(BUILD)/baseline-src
+	$(MAKE) SRC=$(BUILD)/baseline-src/src BUILD=$(BUILD)/baseline \
+		$(BUILD)/baseline/ep_tx_murmur.so $(BUILD)/baseline/ep_rx_murmur.so
+
+bench: all baseline
 	python3 -I run_benchmarks.py
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all bench clean
+.PHONY: all baseline bench clean

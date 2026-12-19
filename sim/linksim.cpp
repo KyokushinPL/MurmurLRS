@@ -5,6 +5,7 @@
 // simulated radio channel, and reports what reaches the flight controller.
 //
 //   linksim --preset v12-xr4-900 --scenario blackout --firmware both
+//   linksim --family LR1121 --rate RATE_LORA_DUAL_150HZ --setup xband --scenario rxreboot
 //   linksim --list
 #include "endpoint_api.h"
 #include "sim_tables.h"
@@ -41,8 +42,22 @@ const Preset presets[] = {
      "RATE_LORA_900_250HZ", 915, 40, 30, 20, 0},
 };
 
+// Antenna and radio arrangements. "switch": single-radio RX with two antennas that
+// switches after a missed packet. "true": dual-radio TX and RX in diversity mode, both
+// radios listen on one frequency and each side transmits on one radio. "gemini": both
+// sides send on two frequencies at once. "xband": Gemini Xband, 900 MHz + 2.4 GHz.
+struct Setup { const char *name, *description; int rx_branches, tx_branches, gemini; bool rx_switch; };
+const Setup setups[] = {
+    {"single", "single antenna", 1, 1, 0, false},
+    {"switch", "RX antenna diversity (switching)", 2, 1, 0, true},
+    {"true", "true diversity (dual-radio TX and RX)", 2, 2, 0, false},
+    {"gemini", "Gemini (dual-radio, two frequencies)", 2, 2, 1, false},
+    {"xband", "Gemini Xband (900 MHz + 2.4 GHz)", 2, 2, 2, false},
+};
+
 struct Options {
     std::string preset = "v12-xr4-900", scenario = "blackout", firmware = "both", csv;
+    std::string setup = "single", family, rate, lib_dir;
     double duration = 0, start = 10, length = 8, max_km = 0, env_loss = 25, gain = 2;
     double shadow_db = 4, shadow_tau = 2, fast_db = 2, dl_loss = 0.5, ul_loss = 0.02;
     double tx_dbm = NAN, rx_dbm = NAN;
@@ -65,9 +80,9 @@ std::string exe_dir()
     return s.substr(0, s.rfind('/'));
 }
 
-Endpoint load(const std::string &file)
+Endpoint load(const std::string &dir, const std::string &file)
 {
-    const std::string path = exe_dir() + "/" + file;
+    const std::string path = (dir.empty() ? exe_dir() : dir) + "/" + file;
     void *h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) { fprintf(stderr, "dlopen %s: %s\n", path.c_str(), dlerror()); exit(2); }
     auto get = reinterpret_cast<EpGetApi>(dlsym(h, "ep_get_api"));
@@ -90,17 +105,20 @@ struct Result {
     uint32_t rc_frames = 0, expected = 0, gaps_over_500 = 0, failsafes = 0, key_drops = 0, sessions = 0;
     uint32_t channel_errors = 0;
     double longest_gap_ms = 0, no_control_s = 0, recovery_s = -1, loss_km = -1, first_rc_s = -1;
-    double up_ok = 0, down_ok = 0;
+    double up_ok = 0, down_ok = 0, tlm_accepted = 0;
 };
 
 class Sim {
 public:
-    Sim(const Options &o, const Preset &p, bool murmur) : o_(o), p_(p), murmur_(murmur), rng_(o.seed)
+    Sim(const Options &o, const Preset &p, const Setup &su, bool murmur)
+        : o_(o), p_(p), su_(su), murmur_(murmur), rng_(o.seed)
     {
         up_ = find_rate(p.tx_family, p.rate);
         rx_rate_ = find_rate(p.rx_family, p.rate);
-        tx_ = load(murmur ? "ep_tx_murmur.so" : "ep_tx_stock.so");
-        rx_ = load(murmur ? "ep_rx_murmur.so" : "ep_rx_stock.so");
+        const std::string dir = murmur ? o.lib_dir : "";
+        tx_ = load(dir, murmur ? "ep_tx_murmur.so" : "ep_tx_stock.so");
+        rx_ = load(dir, murmur ? "ep_rx_murmur.so" : "ep_rx_stock.so");
+        mhz_b_ = su.gemini == 2 ? 2440 : p.mhz;
         tx_dbm_ = std::isnan(o.tx_dbm) ? p.tx_dbm : o.tx_dbm;
         rx_dbm_ = std::isnan(o.rx_dbm) ? p.rx_dbm : o.rx_dbm;
         for (int i = 0; i < 2; ++i) {
@@ -119,6 +137,7 @@ public:
             c.rx_lock_ms = r->rx_lock_ms;
             c.sync_disconnected_ms = r->sync_disconnected_ms;
             c.sync_connected_ms = r->sync_connected_ms;
+            c.gemini = su.gemini;
             const uint8_t uid[6] = {0x4d, 0x75, 0x72, 0x6d, 0x75, 0x72};
             memcpy(c.uid, uid, 6);
             c.seed = (uint64_t)o.seed * 1000003ULL + i * 7919ULL + (murmur ? 17 : 0);
@@ -157,7 +176,7 @@ public:
         const int loops = std::max<int>(1, interval / 1000);
         std::normal_distribution<double> norm(0, 1);
         std::uniform_real_distribution<double> uni(0, 1);
-        double shadow = 0, next_shadow = 0;
+        double shadow = 0, next_shadow = 0, next_branch = 0;
         uint32_t last_frames = 0, last_rc_ms = 0, up_sent = 0, up_got = 0, dn_sent = 0, dn_got = 0;
         bool rebooted = false, in_gap = false, have_rc = false;
         double next_csv = 0;
@@ -177,9 +196,17 @@ public:
                 next_shadow += 0.1;
             }
             const double km = geometry ? std::max(0.05, max_km * sin(M_PI * t / duration)) : 0.1;
-            const double path = fspl(km, p_.mhz) + o_.env_loss - shadow;
-            const double m_up = tx_dbm_ + 2 * o_.gain - path - rx_rate_->sensitivity_dbm;
-            const double m_dn = rx_dbm_ + 2 * o_.gain - path - up_->sensitivity_dbm;
+            if (geometry && t >= next_branch) {
+                // Per-antenna / per-frequency slow fading (polarisation, pattern, multipath).
+                const double a = exp(-0.1 / 0.5);
+                for (double &b : branch) b = a * b + sqrt(1 - a * a) * 3.0 * norm(rng_);
+                next_branch += 0.1;
+            }
+            const double path_a = fspl(km, p_.mhz) + o_.env_loss - shadow;
+            const double path_b = fspl(km, mhz_b_) + o_.env_loss - shadow;
+            const double m_up = tx_dbm_ + 2 * o_.gain - path_a - rx_rate_->sensitivity_dbm;
+            const double m_dn = rx_dbm_ + 2 * o_.gain - path_a - up_->sensitivity_dbm;
+            const double m_up_b = m_up - (path_b - path_a), m_dn_b = m_dn - (path_b - path_a);
 
             // Sticks: slow sweeps on CH1-4, arm high on CH5, the rest centred.
             for (int i = 0; i < 16; ++i) ch[i] = 992;
@@ -189,28 +216,45 @@ public:
 
             tx_.api->slot(ms);
             rx_.api->slot(ms);
-            uint8_t up[16], dn[16];
+            uint8_t up[16], up2[16], dn[16], dn2[16];
             const int nu = tx_.api->transmit(up);
             const int nd = rx_.api->transmit(dn);
-            if (nu && !nd) {
-                // RF success is counted for every uplink packet; delivery also needs the
-                // two ends to be on the same channel (a disconnected RX waits on the sync channel).
-                ++up_sent;
-                bool ok;
-                if (sc == "downlink-loss") ok = uni(rng_) >= o_.ul_loss;
-                else ok = uni(rng_) < 1 / (1 + exp(-(m_up + (geometry ? o_.fast_db * norm(rng_) : 0))));
-                if (ok) ++up_got;
-                if (ok && rx_.api->channel() == tx_.api->channel()) rx_.api->receive(up, nu, ms);
-            }
-            if (nd && !nu) {
-                ++dn_sent;
-                bool ok;
-                if (sc == "downlink-loss") ok = uni(rng_) >= o_.dl_loss;
-                else if (sc == "blackout" && t >= o_.start && t < o_.start + o_.length) ok = false;
-                else ok = uni(rng_) < 1 / (1 + exp(-(m_dn + (geometry ? o_.fast_db * norm(rng_) : 0))));
-                if (ok) ++dn_got;
-                if (ok && rx_.api->channel() == tx_.api->channel()) tx_.api->receive(dn, nd, ms);
-            }
+            const bool nu2 = nu && tx_.api->transmit2(up2);
+            const bool nd2 = nd && rx_.api->transmit2(dn2);
+            // One RF trial per receiving radio. Branch k of a direction uses slow-fade
+            // branch[k] (uplink) or branch[2 + k] (downlink); Gemini branch 1 is the
+            // second frequency. Delivery also needs the radio on the sender's channel.
+            auto trial = [&](bool uplink, int k) {
+                const bool second = su_.gemini && k == 1;
+                const double m = uplink ? (second ? m_up_b : m_up) : (second ? m_dn_b : m_dn);
+                if (sc == "downlink-loss") return uni(rng_) >= (uplink ? o_.ul_loss : o_.dl_loss);
+                if (!uplink && sc == "blackout" && t >= o_.start && t < o_.start + o_.length) return false;
+                const double fade = geometry ? branch[(uplink ? 0 : 2) + k] + o_.fast_db * norm(rng_) : 0;
+                return uni(rng_) < 1 / (1 + exp(-(m + fade)));
+            };
+            auto exchange = [&](bool uplink, const uint8_t *a, const uint8_t *b, const Endpoint &to,
+                                const Endpoint &from, uint32_t &sent, uint32_t &got) {
+                const int branches = uplink ? su_.rx_branches : su_.tx_branches;
+                const uint8_t *pkt[2] = {nullptr, nullptr};
+                bool rf = false;
+                for (int k = 0; k < branches; ++k) {
+                    if (uplink && su_.rx_switch && k != rx_ant_) continue;
+                    if (!trial(uplink, k)) continue;
+                    rf = true;
+                    const bool second = su_.gemini && k == 1;
+                    const bool on = second ? to.api->channel2() == from.api->channel2()
+                                           : to.api->channel() == from.api->channel();
+                    if (on) pkt[k] = second ? b : a;
+                }
+                if (uplink && su_.rx_switch && !rf) rx_ant_ ^= 1; // updateDiversity(): switch after a miss
+                ++sent;
+                if (rf) ++got;
+                if (pkt[0] && pkt[1] && !getenv("SIM_FIXED_ORDER") && uni(rng_) < 0.5) std::swap(pkt[0], pkt[1]); // which IRQ fires first
+                if (!pkt[0]) std::swap(pkt[0], pkt[1]);
+                if (pkt[0]) to.api->receive(pkt[0], pkt[1], ms);
+            };
+            if (nu && !nd) exchange(true, up, nu2 ? up2 : up, rx_, tx_, up_sent, up_got);
+            if (nd && !nu) exchange(false, dn, nd2 ? dn2 : dn, tx_, rx_, dn_sent, dn_got);
             for (int i = 0; i < loops; ++i) {
                 const uint32_t lm = (uint32_t)((k * (uint64_t)interval + (uint64_t)i * interval / loops) / 1000);
                 tx_.api->loop(lm);
@@ -264,6 +308,7 @@ public:
                     res.no_control_s += gap / 1000.0;
                 }
                 res.failsafes = rs.lost_connections;
+                res.tlm_accepted = dn_got ? 100.0 * ts.recv_ok / dn_got : 0;
                 res.key_drops = ts.key_drops;
                 res.sessions = ts.sessions;
             }
@@ -277,7 +322,11 @@ public:
 private:
     const Options &o_;
     const Preset &p_;
+    const Setup &su_;
     bool murmur_;
+    double mhz_b_;
+    double branch[4] = {0, 0, 0, 0};
+    int rx_ant_ = 0;
     std::mt19937_64 rng_;
     const SimRate *up_, *rx_rate_;
     Endpoint tx_, rx_;
@@ -289,7 +338,8 @@ void usage()
     puts("linksim [--preset NAME] [--scenario blackout|range|rxreboot|txreboot|downlink-loss]\n"
          "        [--firmware murmur|stock|both] [--start S] [--length S] [--duration S]\n"
          "        [--tlm N] [--max-km KM] [--env-loss DB] [--tx-dbm DBM] [--rx-dbm DBM]\n"
-         "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]");
+         "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]\n"
+         "        [--setup single|switch|true|gemini|xband] [--family F --rate RATE_...] [--lib-dir DIR]");
 }
 
 } // namespace
@@ -318,16 +368,43 @@ int main(int argc, char **argv)
         else if (a == "--ul-loss") o.ul_loss = atof(next());
         else if (a == "--seed") o.seed = atoi(next());
         else if (a == "--csv") o.csv = next();
+        else if (a == "--setup") o.setup = next();
+        else if (a == "--family") o.family = next();
+        else if (a == "--rate") o.rate = next();
+        else if (a == "--lib-dir") o.lib_dir = next();
         else if (a == "--json") o.json = true;
         else if (a == "--list") {
             for (const auto &p : presets) printf("%-16s %s\n", p.name, p.description);
+            for (const auto &su : setups) printf("setup %-10s %s\n", su.name, su.description);
+            for (unsigned i = 0; i < sim_rate_count; ++i) printf("rate  %-7s %s\n", sim_rates[i].family, sim_rates[i].rate);
             return 0;
         } else { usage(); return 2; }
     }
     const Preset *preset = nullptr;
-    for (const auto &p : presets)
-        if (o.preset == p.name) preset = &p;
+    Preset custom;
+    std::string custom_desc;
+    if (!o.rate.empty()) {
+        // Same chip family at both ends, 1 W TX and 100 mW telemetry.
+        if (o.family.empty()) o.family = "LR1121";
+        const SimRate *r = find_rate(o.family.c_str(), o.rate.c_str());
+        const bool g24 = r->band == 2;
+        custom_desc = o.family + " " + o.rate;
+        custom = {"custom", custom_desc.c_str(), o.family.c_str(), o.family.c_str(), o.rate.c_str(),
+                  g24 ? 2440.0 : 915.0, g24 ? 80 : 40, 30, 20, r->packet_size == 13 ? 2 : 0};
+        preset = &custom;
+    } else {
+        for (const auto &p : presets)
+            if (o.preset == p.name) preset = &p;
+    }
     if (!preset) { fprintf(stderr, "unknown preset %s (try --list)\n", o.preset.c_str()); return 2; }
+    const Setup *setup = nullptr;
+    for (const auto &su : setups)
+        if (o.setup == su.name) setup = &su;
+    if (!setup) { fprintf(stderr, "unknown setup %s (try --list)\n", o.setup.c_str()); return 2; }
+    if ((find_rate(preset->tx_family, preset->rate)->band == 3) != (setup->gemini == 2)) {
+        fprintf(stderr, "Xband rates need --setup xband, and xband needs an Xband rate\n");
+        return 2;
+    }
 
     FILE *csv = nullptr;
     if (!o.csv.empty()) {
@@ -338,26 +415,29 @@ int main(int argc, char **argv)
     if (o.firmware == "stock" || o.firmware == "both") runs.push_back(false);
     if (o.firmware == "murmur" || o.firmware == "both") runs.push_back(true);
     for (bool murmur : runs) {
-        Sim sim(o, *preset, murmur);
+        Sim sim(o, *preset, *setup, murmur);
         Result r = sim.run(csv);
         if (o.json) {
-            printf("{\"preset\":\"%s\",\"scenario\":\"%s\",\"firmware\":\"%s\",\"tlm\":%d,\"seed\":%u,"
+            printf("{\"preset\":\"%s\",\"setup\":\"%s\",\"scenario\":\"%s\",\"firmware\":\"%s\",\"tlm\":%d,\"seed\":%u,"
                    "\"rc_frames\":%u,\"expected_uplink\":%u,\"longest_gap_ms\":%.0f,\"gaps_over_500ms\":%u,"
                    "\"no_control_s\":%.2f,\"rx_failsafes\":%u,\"tx_key_drops\":%u,\"sessions\":%u,"
                    "\"recovery_s\":%.2f,\"loss_km\":%.2f,\"first_rc_s\":%.2f,\"uplink_ok_pct\":%.1f,"
-                   "\"downlink_ok_pct\":%.1f,\"channel_errors\":%u,\"uplink_limit_km\":%.2f,\"downlink_limit_km\":%.2f}\n",
-                   preset->name, o.scenario.c_str(), r.firmware.c_str(), o.tlm, o.seed, r.rc_frames, r.expected,
+                   "\"downlink_ok_pct\":%.1f,\"tlm_accepted_pct\":%.1f,\"channel_errors\":%u,"
+                   "\"uplink_limit_km\":%.2f,\"downlink_limit_km\":%.2f}\n",
+                   preset->name, setup->name, o.scenario.c_str(), r.firmware.c_str(), o.tlm, o.seed, r.rc_frames, r.expected,
                    r.longest_gap_ms, r.gaps_over_500, r.no_control_s, r.failsafes, r.key_drops, r.sessions,
-                   r.recovery_s, r.loss_km, r.first_rc_s, r.up_ok, r.down_ok, r.channel_errors,
+                   r.recovery_s, r.loss_km, r.first_rc_s, r.up_ok, r.down_ok, r.tlm_accepted, r.channel_errors,
                    sim.uplink_limit_km(), sim.downlink_limit_km());
         } else {
-            printf("%s | %s | %s\n", preset->description, o.scenario.c_str(), r.firmware.c_str());
+            printf("%s | %s | %s | %s\n", preset->description, setup->description, o.scenario.c_str(),
+                   r.firmware.c_str());
             printf("  RC frames delivered   %u (first at %.2f s)\n", r.rc_frames, r.first_rc_s);
             printf("  longest control gap   %.0f ms, gaps over 500 ms: %u, time without control %.2f s\n",
                    r.longest_gap_ms, r.gaps_over_500, r.no_control_s);
             printf("  receiver failsafes    %u, TX key drops %u, sessions %u\n", r.failsafes, r.key_drops, r.sessions);
             printf("  packets received      uplink %.1f%%, downlink %.1f%%, channel errors %u\n",
                    r.up_ok, r.down_ok, r.channel_errors);
+            printf("  telemetry accepted    %.1f%% of received downlink slots\n", r.tlm_accepted);
             if (r.recovery_s >= 0) printf("  recovery              %.2f s\n", r.recovery_s);
             if (o.scenario == "range")
                 printf("  control lost at       %.2f km (uplink limit %.2f km, downlink limit %.2f km)\n",

@@ -22,6 +22,7 @@ typedef struct {
     uint16_t rx_lock_ms;        // RFperf RxLockTimeoutMs
     uint16_t sync_disconnected_ms;
     uint16_t sync_connected_ms;
+    uint8_t gemini;             // 1: Gemini (two frequencies), 2: Gemini Xband (900 MHz + 2.4 GHz)
     uint8_t uid[6];
     uint64_t seed;              // simulation-only challenge RNG seed
 } EpConfig;
@@ -48,8 +49,13 @@ typedef struct {
     void (*reboot)(uint32_t now_ms);
     void (*slot)(uint32_t now_ms);                 // timer tick at the start of a slot
     int (*transmit)(uint8_t *buf);                 // packet for this slot: length, or 0
+    int (*transmit2)(uint8_t *buf);                // Gemini: packet for the second frequency, or 0 (same packet)
     int (*channel)(void);                          // physical FHSS channel in use (0 = sync channel)
-    void (*receive)(const uint8_t *buf, int len, uint32_t now_ms);
+    int (*channel2)(void);                         // Gemini: channel of the second radio
+    // One RX-done interrupt per radio that decoded a packet, in the order they fired.
+    // b may be null. Follows ProcessRFPacket()/ProcessDownlinkPacket() with
+    // CheckForSecondPacket(): if a fails, the other radio's interrupt processes b.
+    void (*receive)(const uint8_t *a, const uint8_t *b, uint32_t now_ms);
     void (*loop)(uint32_t now_ms);                 // one main-loop pass
     void (*set_channels)(const uint32_t *ch16);
     void (*status)(EpStatus *out);

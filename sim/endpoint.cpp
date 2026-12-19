@@ -9,8 +9,11 @@
 // Modelled in this file: the parts of src/src/tx_main.cpp and src/src/rx_main.cpp
 // that decide what goes out in each slot and when the receiver gives up. Each rule
 // names the firmware function it follows. Things not modelled: PFD timing drift,
-// RF mode cycling (lock-on-first-connection is the default), dynamic power,
-// MSP/MAVLink data, Gemini and DVDA.
+// RF mode cycling (lock-on-first-connection is the default), dynamic power and
+// MSP/MAVLink data. DVDA needs nothing extra here: every slot carries a freshly
+// encrypted RC packet. Gemini: the TX sends one packet on both radios; the RX
+// sends two telemetry packets or one on both radios, as rx_main.cpp
+// GenerateOtaDataDl() does for the source tree being built.
 //
 // Build twice per firmware: -DSIM_TX or -DSIM_RX, with or without MURMUR_ENCRYPT.
 #include "endpoint_api.h"
@@ -62,6 +65,8 @@ uint8_t lq_bits[13];              // LQCalc over the last 100 slots
 uint8_t lq_pos;
 bool lq_current;
 bool model_match;
+WORD_ALIGNED_ATTR OTA_Packet_s gemini_pkt;
+bool gemini_pending;
 
 bool rng(void *, uint8_t out[16])
 {
@@ -179,15 +184,16 @@ int send_rc(uint8_t *buf)
     return cfg.packet_size;
 }
 
-// tx_main.cpp ProcessTLMpacket()
-void tx_receive(OTA_Packet_s *pkt)
+// tx_main.cpp ProcessDownlinkPacket()
+bool tx_receive(OTA_Packet_s *pkt)
 {
-    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return; }
+    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return false; }
     ++st.recv_ok;
 #if defined(MURMUR_ENCRYPT)
-    if (pkt->std.type == PACKET_TYPE_SESSION) return;
+    if (pkt->std.type == PACKET_TYPE_SESSION) return true;
 #endif
     last_tlm_ms = now_ms;
+    return true;
 }
 #endif
 
@@ -244,9 +250,9 @@ void process_sync(const OTA_Sync_s *sync)
 }
 
 // rx_main.cpp ProcessRFPacket()
-void rx_receive(OTA_Packet_s *pkt)
+bool rx_receive(OTA_Packet_s *pkt)
 {
-    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return; }
+    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return false; }
     ++st.recv_ok;
 #if defined(MURMUR_ENCRYPT)
     // CRC-only SYNC/fragments cannot postpone control-link failsafe.
@@ -270,6 +276,7 @@ void rx_receive(OTA_Packet_s *pkt)
     default:
         break;
     }
+    return true;
 }
 
 // rx_main.cpp HandleSendDataDl()
@@ -277,6 +284,7 @@ int send_tlm(uint8_t *buf)
 {
     if (state == disconnected || tlm_denom == 1 || OtaNonce % tlm_denom != 0) return 0;
     WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+    bool gemini = false;
 #if defined(MURMUR_ENCRYPT)
     if (MurmurPrepareSessionPacket(&pkt)) ++st.sent_session;
     else
@@ -284,8 +292,20 @@ int send_tlm(uint8_t *buf)
     {
         pkt.std.type = PACKET_TYPE_LINKSTATS;
         ++st.sent_tlm;
+        // GenerateOtaDataDl(): in Gemini each radio carries half of a span buffer,
+        // unless OTA.h says to send one packet on both (OTA_GEMINI_SPLIT_DL 0).
+#if !defined(OTA_GEMINI_SPLIT_DL)
+#define OTA_GEMINI_SPLIT_DL 1
+#endif
+        if (cfg.gemini && OTA_GEMINI_SPLIT_DL) {
+            gemini = true;
+            gemini_pkt = pkt;
+            reinterpret_cast<uint8_t *>(&gemini_pkt)[2] ^= 0x5A;
+        }
     }
     OtaGeneratePacketCrc(&pkt);
+    if (gemini) OtaGeneratePacketCrc(&gemini_pkt);
+    gemini_pending = gemini;
     memcpy(buf, &pkt, cfg.packet_size);
     return cfg.packet_size;
 }
@@ -332,6 +352,7 @@ void boot(uint32_t t)
     tlm_denom = 1;
     state = disconnected;
     last_ready = false;
+    gemini_pending = false;
 #if defined(SIM_TX)
     sync_last_sent = 0;
     sync_slot = 0;
@@ -377,6 +398,14 @@ int api_transmit(uint8_t *buf)
 #endif
 }
 
+int api_transmit2(uint8_t *buf)
+{
+    if (!gemini_pending) return 0;
+    gemini_pending = false;
+    memcpy(buf, &gemini_pkt, cfg.packet_size);
+    return cfg.packet_size;
+}
+
 int api_channel()
 {
 #if defined(SIM_RX)
@@ -386,16 +415,37 @@ int api_channel()
     return physical_channel(fhss_index);
 }
 
-void api_receive(const uint8_t *buf, int len, uint32_t t)
+// FHSSgetGeminiFreq(): a second frequency derived from the same index. Xband uses
+// the other band's channel list (numbered from 1000 here).
+int api_channel2()
+{
+    return (api_channel() + cfg.fhss_channels / 2) % cfg.fhss_channels + (cfg.gemini == 2 ? 1000 : 0);
+}
+
+bool process(const uint8_t *buf)
+{
+    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+    memcpy(&pkt, buf, cfg.packet_size);
+#if defined(SIM_TX)
+    return tx_listening && tx_receive(&pkt);
+#else
+    return rx_receive(&pkt);
+#endif
+}
+
+void api_receive(const uint8_t *a, const uint8_t *b, uint32_t t)
 {
     now_ms = t;
-    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
-    memcpy(&pkt, buf, std::min<int>(len, sizeof(pkt)));
-#if defined(SIM_TX)
-    if (tx_listening) tx_receive(&pkt);
-#else
-    rx_receive(&pkt);
-#endif
+    if (!process(a)) {
+        if (b) process(b);
+        return;
+    }
+    if (b) {
+        // CheckForSecondPacket(): the second radio's packet is validated as well.
+        WORD_ALIGNED_ATTR OTA_Packet_s second = {};
+        memcpy(&second, b, cfg.packet_size);
+        OtaValidatePacketCrc(&second);
+    }
 }
 
 void api_loop(uint32_t t)
@@ -433,8 +483,8 @@ void api_status(EpStatus *out)
     *out = st;
 }
 
-const EpApi api = {api_init, api_reboot, api_slot, api_transmit, api_channel,
-                   api_receive, api_loop, api_set_channels, api_status};
+const EpApi api = {api_init, api_reboot, api_slot, api_transmit, api_transmit2, api_channel,
+                   api_channel2, api_receive, api_loop, api_set_channels, api_status};
 } // namespace
 
 EXPORT const EpApi *ep_get_api() { return &api; }
