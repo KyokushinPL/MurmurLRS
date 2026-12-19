@@ -57,7 +57,7 @@ const Setup setups[] = {
 
 struct Options {
     std::string preset = "v12-xr4-900", scenario = "blackout", firmware = "both", csv;
-    std::string setup = "single", family, rate, lib_dir;
+    std::string setup = "single", family, rate, lib_dir, tx_family, rx_family;
     double duration = 0, start = 10, length = 8, max_km = 0, env_loss = 25, gain = 2;
     double shadow_db = 4, shadow_tau = 2, fast_db = 2, dl_loss = 0.5, ul_loss = 0.02;
     double tx_dbm = NAN, rx_dbm = NAN;
@@ -339,7 +339,8 @@ void usage()
          "        [--firmware murmur|stock|both] [--start S] [--length S] [--duration S]\n"
          "        [--tlm N] [--max-km KM] [--env-loss DB] [--tx-dbm DBM] [--rx-dbm DBM]\n"
          "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]\n"
-         "        [--setup single|switch|true|gemini|xband] [--family F --rate RATE_...] [--lib-dir DIR]");
+         "        [--setup single|switch|true|gemini|xband] [--family F --rate RATE_...] [--lib-dir DIR]\n"
+         "        [--tx-family F] [--rx-family F]");
 }
 
 } // namespace
@@ -370,6 +371,8 @@ int main(int argc, char **argv)
         else if (a == "--csv") o.csv = next();
         else if (a == "--setup") o.setup = next();
         else if (a == "--family") o.family = next();
+        else if (a == "--tx-family") o.tx_family = next();
+        else if (a == "--rx-family") o.rx_family = next();
         else if (a == "--rate") o.rate = next();
         else if (a == "--lib-dir") o.lib_dir = next();
         else if (a == "--json") o.json = true;
@@ -384,12 +387,16 @@ int main(int argc, char **argv)
     Preset custom;
     std::string custom_desc;
     if (!o.rate.empty()) {
-        // Same chip family at both ends, 1 W TX and 100 mW telemetry.
+        // Same chip family at both ends unless --tx-family/--rx-family; 1 W TX, 100 mW telemetry.
         if (o.family.empty()) o.family = "LR1121";
-        const SimRate *r = find_rate(o.family.c_str(), o.rate.c_str());
+        if (o.tx_family.empty()) o.tx_family = o.family;
+        if (o.rx_family.empty()) o.rx_family = o.family;
+        const SimRate *r = find_rate(o.tx_family.c_str(), o.rate.c_str());
+        find_rate(o.rx_family.c_str(), o.rate.c_str()); // both ends must support the rate
         const bool g24 = r->band == 2;
-        custom_desc = o.family + " " + o.rate;
-        custom = {"custom", custom_desc.c_str(), o.family.c_str(), o.family.c_str(), o.rate.c_str(),
+        custom_desc = o.tx_family == o.rx_family ? o.tx_family + " " + o.rate
+                                                 : o.tx_family + " to " + o.rx_family + " " + o.rate;
+        custom = {"custom", custom_desc.c_str(), o.tx_family.c_str(), o.rx_family.c_str(), o.rate.c_str(),
                   g24 ? 2440.0 : 915.0, g24 ? 80 : 40, 30, 20, r->packet_size == 13 ? 2 : 0};
         preset = &custom;
     } else {
@@ -418,13 +425,13 @@ int main(int argc, char **argv)
         Sim sim(o, *preset, *setup, murmur);
         Result r = sim.run(csv);
         if (o.json) {
-            printf("{\"preset\":\"%s\",\"setup\":\"%s\",\"scenario\":\"%s\",\"firmware\":\"%s\",\"tlm\":%d,\"seed\":%u,"
+            printf("{\"preset\":\"%s\",\"tx_family\":\"%s\",\"rx_family\":\"%s\",\"setup\":\"%s\",\"scenario\":\"%s\",\"firmware\":\"%s\",\"tlm\":%d,\"seed\":%u,"
                    "\"rc_frames\":%u,\"expected_uplink\":%u,\"longest_gap_ms\":%.0f,\"gaps_over_500ms\":%u,"
                    "\"no_control_s\":%.2f,\"rx_failsafes\":%u,\"tx_key_drops\":%u,\"sessions\":%u,"
                    "\"recovery_s\":%.2f,\"loss_km\":%.2f,\"first_rc_s\":%.2f,\"uplink_ok_pct\":%.1f,"
                    "\"downlink_ok_pct\":%.1f,\"tlm_accepted_pct\":%.1f,\"channel_errors\":%u,"
                    "\"uplink_limit_km\":%.2f,\"downlink_limit_km\":%.2f}\n",
-                   preset->name, setup->name, o.scenario.c_str(), r.firmware.c_str(), o.tlm, o.seed, r.rc_frames, r.expected,
+                   preset->name, preset->tx_family, preset->rx_family, setup->name, o.scenario.c_str(), r.firmware.c_str(), o.tlm, o.seed, r.rc_frames, r.expected,
                    r.longest_gap_ms, r.gaps_over_500, r.no_control_s, r.failsafes, r.key_drops, r.sessions,
                    r.recovery_s, r.loss_km, r.first_rc_s, r.up_ok, r.down_ok, r.tlm_accepted, r.channel_errors,
                    sim.uplink_limit_km(), sim.downlink_limit_km());

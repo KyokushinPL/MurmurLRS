@@ -112,4 +112,4 @@ Mean over 5 seeds. "Control lost at" is the first gap over 500 ms on the way out
 - Packet intervals, telemetry ratios, hop intervals, packet sizes, sensitivities and timeouts come from `src/src/common.cpp` via `gen_tables.py`.
 - Not modelled: CPU time (ESP8285 interrupt budget), PFD drift, RF mode cycling, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays.
 
-- Integrity check: 0 decoded RC frames differed from what the TX sent, across 5436 runs.
+- Integrity check: 0 decoded RC frames differed from what the TX sent, across 13248 runs.

@@ -33,7 +33,7 @@ make baseline       # MurmurLRS endpoints from BASE_REF (default master) in buil
 make bench          # baseline + everything below, about 1.5 minutes on 4 cores
 ```
 
-`make bench` writes `results/benchmark.md` (the presets in detail) and `results/modes.md` (every packet rate of every radio family with every antenna setup), each comparing stock ExpressLRS, MurmurLRS before (`BASE_REF`) and after (the working tree).
+`make bench` writes `results/benchmark.md` (the presets in detail) and `results/modes.md` (every packet rate of every radio family with every antenna setup) and `results/pairs.md` (a different radio family at each end, on every rate both support), each comparing stock ExpressLRS, MurmurLRS before (`BASE_REF`) and after (the working tree).
 
 The encryption key comes from `MURMUR_BINDING_PHRASE`, default the public CI fixture `ci-only-not-a-secret`. Changes under `src/` are picked up by the next `make`, so the same scenarios can check a fix.
 
