@@ -271,6 +271,17 @@ public:
             EpStatus rs, ts;
             rx_.api->status(&rs);
             tx_.api->status(&ts);
+            if (getenv("SIM_TRACE") && t >= o_.start - 0.05) {
+                static int pst = -1, prd = -1, pts = -1, ptr = -1, ptd = -1; static uint32_t pss = 0, prs = 0, prc = 0;
+                const bool first_rc = rs.rc_frames && !prc;
+                if (rs.state != pst || rs.session_ready != prd || ts.state != ptd || ts.session_ready != ptr ||
+                    ts.tlm_denom != (uint8_t)pts || first_rc || (ts.sent_session != pss && !pss) || (rs.sent_session != prs && !prs))
+                    printf("t=%.3f rx[state=%d ready=%d sess_tx=%u rc=%u] tx[state=%d ready=%d tlm=1:%u sess_tx=%u sessions=%u]\n",
+                           t - o_.start, rs.state, rs.session_ready, rs.sent_session, rs.rc_frames, ts.state, ts.session_ready,
+                           ts.tlm_denom, ts.sent_session, ts.sessions);
+                pst = rs.state; prd = rs.session_ready; ptd = ts.state; ptr = ts.session_ready; pts = ts.tlm_denom;
+                pss = ts.sent_session; prs = rs.sent_session; prc = rs.rc_frames;
+            }
             const bool uplink_rc_slot = nu > 0;
             if (uplink_rc_slot) ++res.expected;
             // A reboot resets the RX counters; any change in the count is a delivery.
