@@ -17,12 +17,12 @@ Uplink perfect; downlink cut completely from 10 s for the given length.
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 8 s | 15 ms | 3490 ms | 15 ms | 0 | 0 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 12 s | 15 ms | 7475 ms | 15 ms | 1 | 0 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 30 s | 15 ms | 25425 ms | 15 ms | 1 | 0 |
-| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 3 s | 9 ms | 9 ms | 9 ms | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 3 s | 9 ms | 9 ms | 6 ms | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 6 s | 9 ms | 1232 ms | 9 ms | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 8 s | 9 ms | 3514 ms | 9 ms | 1 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 12 s | 9 ms | 7238 ms | 9 ms | 1 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 30 s | 9 ms | 25244 ms | 9 ms | 1 | 0 |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 3 s | 9 ms | 9 ms | 9 ms | 0 | 0 |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 3 s | 9 ms | 9 ms | 6 ms | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 6 s | 9 ms | 1232 ms | 9 ms | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 8 s | 9 ms | 3514 ms | 9 ms | 1 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | 12 s | 9 ms | 7238 ms | 9 ms | 1 | 0 |
@@ -35,16 +35,17 @@ Uplink perfect; downlink cut completely from 10 s for the given length.
 
 ## 2. Endpoint restarts (issue #27)
 
-One endpoint reboots at 10 s (boot time itself not modelled). Time to the first RC frame after the reboot.
+One endpoint reboots (boot time itself not modelled); time to the first RC frame after the reboot.
+Each reboot is repeated at 21 moments spread over 1.5 s: median, with the worst in brackets.
 
 | Setup | Reboot | Stock | Before | After |
 | --- | --- | --- | --- | --- |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX | 2.04 s | 5.53 s | 3.12 s |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | TX | 4.04 s | 4.48 s | 4.48 s |
-| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX | 1.55 s | 5.57 s | 2.69 s |
-| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | TX | 2.91 s | 3.17 s | 3.17 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX | 1.55 s | 5.57 s | 2.69 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | TX | 2.91 s | 3.17 s | 3.17 s |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX | 1.32 s (2.04 s) | 5.61 s (6.02 s) | 1.97 s (2.68 s) |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | TX | 4.04 s (4.04 s) | 4.48 s (4.48 s) | 4.47 s (4.47 s) |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX | 0.84 s (1.55 s) | 5.33 s (5.75 s) | 2.28 s (3.00 s) |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | TX | 2.91 s (2.91 s) | 3.17 s (3.17 s) | 3.16 s (3.17 s) |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX | 0.84 s (1.55 s) | 5.33 s (5.75 s) | 2.28 s (3.00 s) |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | TX | 2.91 s (2.91 s) | 3.17 s (3.17 s) | 3.16 s (3.17 s) |
 
 ## 3. Random downlink loss, 10-minute flights
 
@@ -93,15 +94,15 @@ Mean over 5 seeds. "Control lost at" is the first gap over 500 ms on the way out
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX antenna diversity | 22.2 km | 13.5 km | 22.2 km | 37 s | 360 s | 37 s |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | True diversity | 20.8 km | 11.8 km | 20.8 km | 27 s | 313 s | 27 s |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | Gemini | 20.8 km | 1.2 km | 20.8 km | 27 s | 385 s | 27 s |
-| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | Single antenna | 3.7 km | 2.2 km | 3.7 km | 44 s | 346 s | 45 s |
-| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX antenna diversity | 4.1 km | 2.2 km | 4.1 km | 24 s | 340 s | 24 s |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | Single antenna | 3.7 km | 2.2 km | 3.7 km | 44 s | 346 s | 42 s |
+| 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | RX antenna diversity | 4.1 km | 2.2 km | 4.1 km | 24 s | 340 s | 28 s |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | True diversity | 4.4 km | 2.5 km | 4.4 km | 17 s | 285 s | 17 s |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | Gemini | 4.4 km | 0.2 km | 4.4 km | 17 s | 352 s | 17 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Single antenna | 1.8 km | 1.6 km | 1.8 km | 47 s | 246 s | 47 s |
-| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX antenna diversity | 2.1 km | 1.7 km | 2.1 km | 23 s | 230 s | 23 s |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Single antenna | 1.8 km | 1.6 km | 1.8 km | 47 s | 246 s | 44 s |
+| 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | RX antenna diversity | 2.1 km | 1.7 km | 2.1 km | 23 s | 230 s | 28 s |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | True diversity | 2.6 km | 1.6 km | 2.6 km | 17 s | 156 s | 17 s |
 | 2.4 GHz 333Hz Full, V12 Max to whoop onboard RX (LR1121 to SX128x) | Gemini | 2.6 km | 0.1 km | 2.6 km | 17 s | 281 s | 17 s |
-| Gemini Xband RATE_LORA_DUAL_150HZ, LR1121 to LR1121 | Gemini Xband | 25.0 km | 1.2 km | 25.2 km | 57 s | 441 s | 59 s |
+| Gemini Xband RATE_LORA_DUAL_150HZ, LR1121 to LR1121 | Gemini Xband | 25.0 km | 1.2 km | 25.0 km | 57 s | 441 s | 59 s |
 | Gemini Xband RATE_LORA_DUAL_100HZ_8CH, LR1121 to LR1121 | Gemini Xband | 23.5 km | 1.3 km | 23.5 km | 67 s | 477 s | 67 s |
 
 ## 5. Full link blackout
@@ -114,13 +115,13 @@ Uplink and downlink both cut from 10 s for the given length, as when flying behi
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.5 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 1 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 2 s | 0.01 s | 0.01 s | 0.01 s | 0 | 0 | 0 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 2 s | 0.01 s | 0.01 s | 0.00 s | 0 | 0 | 0 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 3 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 5 s | 0.24 s | 0.67 s | 0.25 s | 1 | 1 | 1 |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 10 s | 0.04 s | 0.55 s | 0.05 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 5 s | 0.24 s | 0.67 s | 0.24 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 10 s | 0.04 s | 0.55 s | 0.04 s | 1 | 1 | 1 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 30 s | 0.03 s | 0.51 s | 0.05 s | 1 | 1 | 1 |
 | 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 60 s | 0.43 s | 0.91 s | 0.44 s | 1 | 1 | 1 |
-| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 120 s | 0.44 s | 0.91 s | 0.45 s | 1 | 1 | 1 |
+| 900 MHz 200Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 120 s | 0.44 s | 0.91 s | 0.44 s | 1 | 1 | 1 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.2 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 0.5 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
 | 2.4 GHz 333Hz Full, V12 Max to XR4 (LR1121 to LR1121) | 1 s | 0.00 s | 0.00 s | 0.00 s | 0 | 0 | 0 |
@@ -162,4 +163,4 @@ Stock ExpressLRS has no sessions, so for it this is a plain 10 s telemetry black
 - Packet intervals, telemetry ratios, hop intervals, packet sizes, sensitivities and timeouts come from `src/src/common.cpp` via `gen_tables.py`.
 - Not modelled: CPU time (ESP8285 interrupt budget), PFD drift, RF mode cycling, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays.
 
-- Integrity check: 0 decoded RC frames differed from what the TX sent, across 16947 runs.
+- Integrity check: 0 decoded RC frames differed from what the TX sent, across 31707 runs.

@@ -53,6 +53,18 @@ def run_seeds(seeds, *args):
     return [run(*args, "--seed", seed) for seed in seeds]
 
 
+def run_reboots(n, *args):
+    """A reboot lands at a random point of the sync and telemetry cycles, so one run is noise.
+    Reboot at n moments spread over 1.5 s; recovery_s is the median, recovery_max the worst."""
+    runs = keep([run(*args, "--start", f"{10 + i * 1.5 / n:.4f}") for i in range(n)])
+    out = {}
+    for fw in ("stock", "before", "after"):
+        values = [r[fw]["recovery_s"] for r in runs]
+        out[fw] = dict(runs[0][fw], recovery_s=statistics.median(values),
+                       recovery_max=-1 if min(values) < 0 else max(values))
+    return out
+
+
 def mean(rows, fw, key):
     values = [r[fw][key] for r in rows]
     return statistics.mean(values) if values else float("nan")
@@ -92,13 +104,15 @@ def benchmark():
                   f'{r["after"]["longest_gap_ms"]:.0f} ms | {r["before"]["rx_failsafes"]} | {r["after"]["rx_failsafes"]} |')
 
     md += ["", "## 2. Endpoint restarts (issue #27)", "",
-           "One endpoint reboots at 10 s (boot time itself not modelled). Time to the first RC frame after the reboot.", "",
+           "One endpoint reboots (boot time itself not modelled); time to the first RC frame after the reboot.",
+           "Each reboot is repeated at 21 moments spread over 1.5 s: median, with the worst in brackets.", "",
            "| Setup | Reboot | Stock | Before | After |", "| --- | --- | --- | --- | --- |"]
-    jobs = [(p, s, TASKS.submit(run, "--preset", p, "--scenario", s)) for p in PRESETS for s in ("rxreboot", "txreboot")]
+    jobs = [(p, s, TASKS.submit(run_reboots, 21, "--preset", p, "--scenario", s))
+            for p in PRESETS for s in ("rxreboot", "txreboot")]
     for p, s, f in jobs:
-        r = keep(f.result())
-        md.append(f'| {NAMES[p]} | {s[:2].upper()} | {sec(r["stock"]["recovery_s"])} | '
-                  f'{sec(r["before"]["recovery_s"])} | {sec(r["after"]["recovery_s"])} |')
+        r = f.result()
+        md.append(f'| {NAMES[p]} | {s[:2].upper()} | ' + " | ".join(
+            f'{sec(r[fw]["recovery_s"])} ({sec(r[fw]["recovery_max"])})' for fw in ("stock", "before", "after")) + " |")
 
     md += ["", "## 3. Random downlink loss, 10-minute flights", "",
            "Uplink loses 2% of packets; the downlink loses the given share, independently per packet.",
@@ -214,8 +228,8 @@ def matrix(cases, title):
         a = ["--tx-family", tf, "--rx-family", rf, "--rate", r, "--setup", su]
         return {
             "blackout": run(*a, "--scenario", "blackout", "--length", 8),
-            "rxreboot": run(*a, "--scenario", "rxreboot"),
-            "txreboot": run(*a, "--scenario", "txreboot"),
+            "rxreboot": run_reboots(5, *a, "--scenario", "rxreboot"),
+            "txreboot": run_reboots(5, *a, "--scenario", "txreboot"),
             "loss": [run(*a, "--scenario", "downlink-loss", "--dl-loss", 0.8, "--duration", 300, "--seed", s)
                      for s in (1, 2, 3)],
             "clean": run(*a, "--scenario", "downlink-loss", "--dl-loss", 0, "--ul-loss", 0, "--duration", 120),
@@ -231,7 +245,7 @@ def matrix(cases, title):
     by_setup = {}
     for (tf, rf, r, su), res in zip(cases, results):
         f = tf if tf == rf else f"{tf} to {rf}"
-        for k in ("blackout", "rxreboot", "txreboot", "clean", "full", "forged"):
+        for k in ("blackout", "clean", "full", "forged"):
             keep(res[k])
         keep(res["loss"])
         b, c, loss = res["blackout"], res["clean"], res["loss"]
@@ -274,7 +288,7 @@ def matrix(cases, title):
 
     md = title + ["",
           "- **8 s blackout**: downlink cut from 10 s to 18 s, uplink perfect. Longest gap between RC frames.",
-          "- **RX reboot, TX reboot**: time from the reboot to the next RC frame (boot time not modelled).",
+          "- **RX reboot, TX reboot**: time from the reboot to the next RC frame (boot time not modelled), median of 5 reboot moments.",
           "- **80% downlink loss**: 5-minute flight, uplink loses 2%, downlink 80% per radio. Time without control, mean of 3 seeds.",
           "- **Clean link telemetry**: share of received telemetry slots the TX accepted with no RF loss at all, 120 s.",
           "- **2 s full blackout**: uplink and downlink cut for 2 s. Time from the link returning to the next RC frame.",

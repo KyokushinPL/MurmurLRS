@@ -29,6 +29,7 @@
 extern void MurmurTrackNonce();
 extern void MurmurResetCounter();
 extern void MurmurResyncCounter(uint32_t) __attribute__((weak)); // absent in older firmware
+extern bool MurmurSessionChanged() __attribute__((weak)); // absent in older firmware
 extern void MurmurSyncNonce();
 #endif
 
@@ -55,6 +56,7 @@ bool last_ready;
 uint32_t tx_channels[CRSF_NUM_CHANNELS];
 uint32_t sync_last_sent;          // SyncPacketLastSent
 uint8_t sync_slot;                // syncSlot in SendRCdataToRF()
+uint8_t sync_spam;                // syncSpamCounter
 uint32_t last_tlm_ms;             // LastTLMpacketRecv_Ms
 bool tx_listening;                // TelemetryRcvPhase == ttrpExpectingTelem
 
@@ -155,7 +157,9 @@ int send_rc(uint8_t *buf)
     WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
     const uint32_t interval = state == connected ? cfg.sync_connected_ms : cfg.sync_disconnected_ms;
     const uint8_t nonce_hop = OtaNonce % cfg.hop_interval;
-    if (sync_slot / 2 <= nonce_hop && now_ms - sync_last_sent > interval && on_sync_channel()) {
+    const bool spam = sync_spam && (nonce_hop == 1 || nonce_hop == 2);
+    if (spam || (sync_slot / 2 <= nonce_hop && now_ms - sync_last_sent > interval && on_sync_channel())) {
+        if (spam) { --sync_spam; sync_slot = 0; }
         pkt.std.type = PACKET_TYPE_SYNC;
         OTA_Sync_s *sync = OtaIsFullRes ? &pkt.full.sync.sync : &pkt.std.sync;
         sync_last_sent = now_ms;
@@ -168,7 +172,7 @@ int send_rc(uint8_t *buf)
         sync->newTlmRatio = ratio - TLM_RATIO_NO_TLM;
         sync->UID4 = UID[4];
         sync->UID5 = UID[5];
-        sync_slot = (sync_slot + 1) % (cfg.hop_interval * 2);
+        if (!spam) sync_slot = (sync_slot + 1) % (cfg.hop_interval * 2);
         ++st.sent_sync;
     }
 #if defined(MURMUR_ENCRYPT)
@@ -360,6 +364,7 @@ void boot(uint32_t t)
 #if defined(SIM_TX)
     sync_last_sent = 0;
     sync_slot = 0;
+    sync_spam = 0;
     last_tlm_ms = 0;
     tx_listening = false;
 #else
@@ -459,6 +464,10 @@ void api_loop(uint32_t t)
     MurmurPoll(t);
 #endif
 #if defined(SIM_TX)
+#if defined(MURMUR_ENCRYPT)
+    // tx_main.cpp loop(): announce a session change with sync spam (absent in older revisions).
+    if (MurmurSessionChanged && MurmurSessionChanged()) sync_spam = 1;
+#endif
     update_connection();
 #else
     rx_loop();
