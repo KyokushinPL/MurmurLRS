@@ -1,0 +1,440 @@
+// One ExpressLRS endpoint (TX or RX) for the link simulator.
+//
+// Production code linked into every endpoint, unmodified:
+//   lib/OTA        channel packing, CRC, and with MURMUR_ENCRYPT the MurmurLRS
+//                  encryption, counter/epoch acquisition, replay window and
+//                  session packet hooks
+//   lib/MurmurLink, lib/MurmurSession, lib/MurmurEncrypt, lib/CRC
+//
+// Modelled in this file: the parts of src/src/tx_main.cpp and src/src/rx_main.cpp
+// that decide what goes out in each slot and when the receiver gives up. Each rule
+// names the firmware function it follows. Things not modelled: PFD timing drift,
+// RF mode cycling (lock-on-first-connection is the default), dynamic power,
+// MSP/MAVLink data, Gemini and DVDA.
+//
+// Build twice per firmware: -DSIM_TX or -DSIM_RX, with or without MURMUR_ENCRYPT.
+#include "endpoint_api.h"
+#include "common.h"
+#include "crsf_protocol.h"
+#include "OTA.h"
+#include <cstring>
+#include <algorithm>
+
+#define EXPORT extern "C" __attribute__((visibility("default")))
+
+#if defined(MURMUR_ENCRYPT)
+extern void MurmurTrackNonce();
+extern void MurmurResetCounter();
+extern void MurmurSyncNonce();
+#endif
+
+// common.cpp is not linked (it pulls in radio drivers); OTA.cpp needs this on RX.
+uint32_t ChannelData[CRSF_NUM_CHANNELS];
+void ChannelDataReset()
+{
+    for (auto &ch : ChannelData) ch = CRSF_CHANNEL_VALUE_UNSET;
+}
+
+namespace {
+
+EpConfig cfg;
+EpStatus st;
+uint32_t now_ms;
+uint8_t tlm_denom = 1;            // ExpressLRS_currTlmDenom
+connectionState_e state = disconnected;
+uint8_t fhss_index;               // FHSSgetCurrIndex()
+uint8_t fhss_seq_len;
+uint64_t rng_state, rng_boot;
+bool last_ready;
+
+// TX
+uint32_t tx_channels[CRSF_NUM_CHANNELS];
+uint32_t sync_last_sent;          // SyncPacketLastSent
+uint8_t sync_slot;                // syncSlot in SendRCdataToRF()
+uint32_t last_tlm_ms;             // LastTLMpacketRecv_Ms
+bool tx_listening;                // TelemetryRcvPhase == ttrpExpectingTelem
+
+// RX
+bool timer_running;
+uint32_t last_valid_ms;           // LastValidPacket
+uint32_t last_sync_ms;            // LastSyncPacket
+uint8_t lq_bits[13];              // LQCalc over the last 100 slots
+uint8_t lq_pos;
+bool lq_current;
+bool model_match;
+
+bool rng(void *, uint8_t out[16])
+{
+    // Simulation only: a splitmix64 stream, distinct per endpoint and boot.
+    for (int i = 0; i < 16; i += 8) {
+        uint64_t z = (rng_state += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z ^= z >> 31;
+        memcpy(out + i, &z, 8);
+    }
+    return true;
+}
+
+bool session_ready()
+{
+#if defined(MURMUR_ENCRYPT)
+    return MurmurSessionReady();
+#else
+    return true;
+#endif
+}
+
+void track_session()
+{
+    const bool ready = session_ready();
+    if (ready && !last_ready) ++st.sessions;
+    if (!ready && last_ready) ++st.key_drops;
+    last_ready = ready;
+}
+
+bool on_sync_channel() { return fhss_index % cfg.fhss_channels == 0; }
+
+// Physical channel for a sequence position. As in FHSSv2/stock FHSS, every block of
+// fhss_channels positions starts on the sync channel and visits each other channel
+// once; the order inside a block is a fixed permutation (not the keyed one).
+int physical_channel(uint8_t index)
+{
+    const int n = cfg.fhss_channels, pos = index % n;
+    return pos == 0 ? 0 : 1 + ((pos - 1) * 7 + (index / n) * 13) % (n - 1);
+}
+
+void nonce_advance()
+{
+    OtaNonce++;
+#if defined(MURMUR_ENCRYPT)
+    MurmurTrackNonce();
+#endif
+    // TXdoneISR()/HandleFHSS(): hop when the new slot starts a hop period.
+    if (OtaNonce % cfg.hop_interval == 0)
+        fhss_index = (fhss_index + 1) % fhss_seq_len;
+}
+
+// ----------------------------------------------------------------- TX model
+#if defined(SIM_TX)
+uint8_t ratio_value(uint8_t e) { return e == TLM_RATIO_NO_TLM ? 1 : 1 << (8 + TLM_RATIO_NO_TLM - e); }
+
+// tx_main.cpp UpdateTlmRatioEffective(), including the MurmurLRS override.
+uint8_t update_tlm_ratio()
+{
+    uint8_t ratio = cfg.tlm_configured;
+    if (ratio == TLM_RATIO_STD || ratio == TLM_RATIO_DISARMED) ratio = cfg.tlm_default;
+#if defined(MURMUR_ENCRYPT)
+    if (!MurmurSessionReady()) ratio = TLM_RATIO_1_2;
+    else if (ratio == TLM_RATIO_NO_TLM || (uint32_t)ratio_value(ratio) * cfg.interval_us > 500000)
+        ratio = TLM_RATIO_1_16;
+#endif
+    const uint8_t denom = ratio_value(ratio);
+    if (state == connected && tlm_denom > denom) last_tlm_ms = sync_last_sent;
+    tlm_denom = denom;
+    return ratio;
+}
+
+// tx_main.cpp UpdateConnectDisconnectStatus()
+void update_connection()
+{
+    const uint32_t timeout = std::max<uint32_t>(512U, (uint32_t)tlm_denom * cfg.interval_us / (1000U / 5)) + 2U;
+    if (last_tlm_ms && now_ms - last_tlm_ms <= timeout) state = connected;
+    else if (state == connected) state = disconnected;
+}
+
+// tx_main.cpp SendRCdataToRF()
+int send_rc(uint8_t *buf)
+{
+    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+    const uint32_t interval = state == connected ? cfg.sync_connected_ms : cfg.sync_disconnected_ms;
+    const uint8_t nonce_hop = OtaNonce % cfg.hop_interval;
+    if (sync_slot / 2 <= nonce_hop && now_ms - sync_last_sent > interval && on_sync_channel()) {
+        pkt.std.type = PACKET_TYPE_SYNC;
+        OTA_Sync_s *sync = OtaIsFullRes ? &pkt.full.sync.sync : &pkt.std.sync;
+        sync_last_sent = now_ms;
+        const uint8_t ratio = update_tlm_ratio();
+        sync->fhssIndex = fhss_index;
+        sync->nonce = OtaNonce;
+        sync->rfRateEnum = cfg.rate_enum;
+        sync->switchEncMode = cfg.switch_mode & 1;
+        sync->switchEncMode12 = cfg.switch_mode >> 1;
+        sync->newTlmRatio = ratio - TLM_RATIO_NO_TLM;
+        sync->UID4 = UID[4];
+        sync->UID5 = UID[5];
+        sync_slot = (sync_slot + 1) % (cfg.hop_interval * 2);
+        ++st.sent_sync;
+    }
+#if defined(MURMUR_ENCRYPT)
+    else if (MurmurPrepareSessionPacket(&pkt)) {
+        ++st.sent_session;
+    }
+#endif
+    else {
+        OtaPackChannelData(&pkt, tx_channels, false);
+        ++st.sent_rc;
+    }
+    OtaGeneratePacketCrc(&pkt);
+    memcpy(buf, &pkt, cfg.packet_size);
+    return cfg.packet_size;
+}
+
+// tx_main.cpp ProcessTLMpacket()
+void tx_receive(OTA_Packet_s *pkt)
+{
+    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return; }
+    ++st.recv_ok;
+#if defined(MURMUR_ENCRYPT)
+    if (pkt->std.type == PACKET_TYPE_SESSION) return;
+#endif
+    last_tlm_ms = now_ms;
+}
+#endif
+
+// ----------------------------------------------------------------- RX model
+#if defined(SIM_RX)
+void lq_reset() { memset(lq_bits, 0, sizeof(lq_bits)); lq_current = false; }
+unsigned lq_count()
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < 100; ++i) n += (lq_bits[i / 8] >> (i % 8)) & 1;
+    return n;
+}
+
+// rx_main.cpp LostConnection()
+void lost_connection()
+{
+    if (state == disconnected) return;
+    state = disconnected;
+    timer_running = false;
+    ++st.lost_connections;
+    lq_reset();
+#if defined(MURMUR_ENCRYPT)
+    MurmurResetCounter();
+#endif
+}
+
+// rx_main.cpp TentativeConnection()
+void tentative_connection()
+{
+    state = tentative;
+    timer_running = true;
+}
+
+// rx_main.cpp ProcessRfPacket_SYNC()
+void process_sync(const OTA_Sync_s *sync)
+{
+    if (sync->UID4 != UID[4]) return;
+    if ((sync->UID5 & ~MODELMATCH_MASK) != (UID[5] & ~MODELMATCH_MASK)) return;
+    last_sync_ms = now_ms;
+    const uint8_t ratio = sync->newTlmRatio + TLM_RATIO_NO_TLM;
+    tlm_denom = ratio == TLM_RATIO_NO_TLM ? 1 : 1 << (8 + TLM_RATIO_NO_TLM - ratio);
+    const bool matched = sync->UID5 == UID[5];
+    if (state == disconnected || OtaNonce != sync->nonce || fhss_index != sync->fhssIndex || model_match != matched) {
+        fhss_index = sync->fhssIndex;
+        const bool was_disconnected = state == disconnected;
+        OtaNonce = sync->nonce;
+#if defined(MURMUR_ENCRYPT)
+        if (was_disconnected) MurmurResetCounter();
+        else MurmurSyncNonce();
+#endif
+        tentative_connection();
+        model_match = matched;
+    }
+}
+
+// rx_main.cpp ProcessRFPacket()
+void rx_receive(OTA_Packet_s *pkt)
+{
+    if (!OtaValidatePacketCrc(pkt)) { ++st.recv_bad; return; }
+    ++st.recv_ok;
+#if defined(MURMUR_ENCRYPT)
+    // CRC-only SYNC/fragments cannot postpone control-link failsafe.
+    if (pkt->std.type == PACKET_TYPE_RCDATA || pkt->std.type == PACKET_TYPE_DATA)
+#endif
+        last_valid_ms = now_ms;
+    lq_current = true;
+    switch (pkt->std.type) {
+    case PACKET_TYPE_RCDATA: // ProcessRfPacket_RC()
+        if (state != connected) break;
+        OtaUnpackChannelData(pkt, ChannelData);
+        if (model_match && OtaIsChannelDataComplete(ChannelData)) {
+            ++st.rc_frames;
+            st.last_rc_ms = now_ms;
+            for (int i = 0; i < 16; ++i) st.channels[i] = ChannelData[i];
+        }
+        break;
+    case PACKET_TYPE_SYNC:
+        process_sync(OtaIsFullRes ? &pkt->full.sync.sync : &pkt->std.sync);
+        break;
+    default:
+        break;
+    }
+}
+
+// rx_main.cpp HandleSendDataDl()
+int send_tlm(uint8_t *buf)
+{
+    if (state == disconnected || tlm_denom == 1 || OtaNonce % tlm_denom != 0) return 0;
+    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+#if defined(MURMUR_ENCRYPT)
+    if (MurmurPrepareSessionPacket(&pkt)) ++st.sent_session;
+    else
+#endif
+    {
+        pkt.std.type = PACKET_TYPE_LINKSTATS;
+        ++st.sent_tlm;
+    }
+    OtaGeneratePacketCrc(&pkt);
+    memcpy(buf, &pkt, cfg.packet_size);
+    return cfg.packet_size;
+}
+
+// rx_main.cpp loop(): timeouts and the tentative -> connected test
+void rx_loop()
+{
+    if (state == tentative && now_ms - last_sync_ms > cfg.rx_lock_ms) {
+        lost_connection();
+        last_sync_ms = now_ms;
+    }
+    if (state == connected && now_ms - last_valid_ms > cfg.disconnect_ms)
+        lost_connection();
+    // GotConnection(): PFD lock assumed; LQ must exceed minLqForChaos() (4 here).
+    if (state == tentative &&
+#if defined(MURMUR_ENCRYPT)
+        MurmurHasAuthenticatedData() && now_ms - last_valid_ms <= cfg.disconnect_ms &&
+#endif
+        lq_count() > 4)
+        state = connected;
+}
+#endif
+
+void boot(uint32_t t)
+{
+    now_ms = t;
+    memset(&st, 0, sizeof(st));
+    st.encrypted =
+#if defined(MURMUR_ENCRYPT)
+        1;
+#else
+        0;
+#endif
+    ++rng_boot;
+    rng_state = cfg.seed ^ (rng_boot * 0xD1B54A32D192ED03ULL);
+    memcpy(UID, cfg.uid, 6);
+    OtaNonce = 0;
+    OtaUpdateCrcInitFromUid();
+    OtaUpdateSerializers((OtaSwitchMode_e)cfg.switch_mode, cfg.packet_size);
+    ChannelDataReset();
+    OtaResetChannelDataComplete();
+    fhss_seq_len = (256 / cfg.fhss_channels) * cfg.fhss_channels;
+    fhss_index = 0;
+    tlm_denom = 1;
+    state = disconnected;
+    last_ready = false;
+#if defined(SIM_TX)
+    sync_last_sent = 0;
+    sync_slot = 0;
+    last_tlm_ms = 0;
+    tx_listening = false;
+#else
+    timer_running = false;
+    last_valid_ms = last_sync_ms = t;
+    model_match = false;
+    lq_reset();
+#endif
+#if defined(MURMUR_ENCRYPT)
+    MurmurInit(cfg.is_tx, rng, nullptr);
+#endif
+}
+
+// ----------------------------------------------------------------- API
+void api_init(const EpConfig *c) { cfg = *c; rng_boot = 0; boot(0); }
+void api_reboot(uint32_t t) { boot(t); }
+
+void api_slot(uint32_t t)
+{
+    now_ms = t;
+#if defined(SIM_TX)
+    nonce_advance();
+    // TXdoneISR(): the slot after nonce N-1 is telemetry when N % denom == 0.
+    tx_listening = tlm_denom != 1 && OtaNonce % tlm_denom == 0;
+#else
+    if (lq_current) lq_bits[lq_pos / 8] |= 1 << (lq_pos % 8);
+    else lq_bits[lq_pos / 8] &= ~(1 << (lq_pos % 8));
+    lq_pos = (lq_pos + 1) % 100;
+    lq_current = false;
+    if (timer_running) nonce_advance(); // HWtimerCallbackTock()
+#endif
+}
+
+int api_transmit(uint8_t *buf)
+{
+#if defined(SIM_TX)
+    return tx_listening ? 0 : send_rc(buf);
+#else
+    return timer_running ? send_tlm(buf) : 0;
+#endif
+}
+
+int api_channel()
+{
+#if defined(SIM_RX)
+    // LostConnection() parks a receiver on the sync channel until a SYNC arrives.
+    if (!timer_running) return 0;
+#endif
+    return physical_channel(fhss_index);
+}
+
+void api_receive(const uint8_t *buf, int len, uint32_t t)
+{
+    now_ms = t;
+    WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
+    memcpy(&pkt, buf, std::min<int>(len, sizeof(pkt)));
+#if defined(SIM_TX)
+    if (tx_listening) tx_receive(&pkt);
+#else
+    rx_receive(&pkt);
+#endif
+}
+
+void api_loop(uint32_t t)
+{
+    now_ms = t;
+#if defined(MURMUR_ENCRYPT)
+    MurmurPoll(t);
+#endif
+#if defined(SIM_TX)
+    update_connection();
+#else
+    rx_loop();
+#endif
+    track_session();
+}
+
+void api_set_channels(const uint32_t *ch)
+{
+#if defined(SIM_TX)
+    memcpy(tx_channels, ch, sizeof(uint32_t) * 16);
+#else
+    (void)ch;
+#endif
+}
+
+void api_status(EpStatus *out)
+{
+    st.state = state;
+    st.session_ready = session_ready();
+    st.tlm_denom = tlm_denom;
+    st.nonce = OtaNonce;
+#if defined(SIM_TX)
+    st.last_tlm_ms = last_tlm_ms;
+#endif
+    *out = st;
+}
+
+const EpApi api = {api_init, api_reboot, api_slot, api_transmit, api_channel,
+                   api_receive, api_loop, api_set_channels, api_status};
+} // namespace
+
+EXPORT const EpApi *ep_get_api() { return &api; }
