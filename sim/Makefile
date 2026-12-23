@@ -24,6 +24,14 @@ RX_MODEL   := $(shell grep -q murmurLinkProven $(SRC)/src/rx_main.cpp 2>/dev/nul
 
 ENDPOINTS := $(BUILD)/ep_tx_stock.so $(BUILD)/ep_rx_stock.so $(BUILD)/ep_tx_murmur.so $(BUILD)/ep_rx_murmur.so
 
+# The receiver's rules for rates: whether a save costs it the link, whether it stays while tentative, its
+# shortest stay on a rate, how long it remembers the old one, and its shortest stay where it hears packets.
+RX_MODEL  += $(shell grep -q murmurSaveTentative $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_KEEPS_LINK)
+RX_MODEL  += $(shell sed -n '/^static void cycleRfMode/,/^}/p' $(SRC)/src/rx_main.cpp 2>/dev/null | grep -q 'connectionState == tentative' && echo -DSIM_RX_TENTATIVE_STAYS)
+RX_MODEL  += $(shell sed -n 's/.*murmurMinRateWait = \([0-9]*\);.*/-DSIM_RX_MIN_RATE_WAIT=\1/p' $(SRC)/src/rx_main.cpp 2>/dev/null)
+RX_MODEL  += $(shell sed -n 's/.*murmurOldRateMemory = \([0-9]*\);.*/-DSIM_RX_OLD_RATE_MEMORY=\1/p' $(SRC)/src/rx_main.cpp 2>/dev/null)
+RX_MODEL  += $(shell sed -n 's/.*murmurHeardWait = \([0-9]*\);.*/-DSIM_RX_HEARD_WAIT=\1/p' $(SRC)/src/rx_main.cpp 2>/dev/null)
+
 all: $(BUILD)/linksim $(ENDPOINTS)
 
 $(GEN)/murmur_key_generated.h:
@@ -54,7 +62,7 @@ $(BUILD)/ep_tx_murmur.so: $(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o $(GEN)/
 	$(CXX) $(CXXFLAGS_EP) -DMURMUR_ENCRYPT -DTARGET_TX -DSIM_TX -shared -Wl,-Bsymbolic \
 		$(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o -o $@
 
-$(BUILD)/ep_rx_murmur.so: $(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o $(GEN)/murmur_key_generated.h endpoint_api.h
+$(BUILD)/ep_rx_murmur.so: $(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o $(GEN)/murmur_key_generated.h endpoint_api.h $(SRC)/src/rx_main.cpp
 	$(CXX) $(CXXFLAGS_EP) -DMURMUR_ENCRYPT $(RX_MODEL) -DTARGET_RX -DSIM_RX -shared -Wl,-Bsymbolic \
 		$(STOCK_SRC) $(MURMUR_CXX) $(BUILD)/murmur_c.o -o $@
 

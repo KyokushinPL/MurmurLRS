@@ -184,12 +184,34 @@ def rates():
                 out.append(case("rates", f"{NAMES[preset]}, switch to {name} and back with 30% loss", preset,
                                 ["loss,dir=both,at=8,len=16,p=0.3", "rate,at=10,len=10"], *a, seed=seed,
                                 events=["rate"]))
+                # The receiver restarts on the rate it saved last, so that has to be the right one.
+                out.append(case("rates", f"{NAMES[preset]}, switch to {name} undone after 1 s with 50% loss, then an RX "
+                                "reboot", preset, ["loss,dir=both,at=10,len=10,p=0.5", "rate,at=10,len=1",
+                                "reboot,end=rx,at=40"], *a, seed=seed, events=["reboot-rx"]))
+            for length, dark, when in ((0.4, 10.03, "during"), (0.05, 10.08, "just before")):
+                out.append(case("rates", f"{NAMES[preset]}, switch to {name} undone {when} a 50 s blackout, with an RX "
+                                "reboot at its end", preset, [f"rate,at=10,len={length}",
+                                f"loss,dir=both,at={dark},len=50", "reboot,end=rx,at=60"], *a, events=["loss"]))
+            for off in (0.1, 0.3, 1, 2, 10):
+                out.append(case("rates", f"{NAMES[preset]}, switch to {name}, then an RX reboot 0.1 to 10 s later",
+                                preset, ["rate,at=10", f"reboot,end=rx,at={10 + off}"], *a, events=["reboot-rx"]))
         for value, name in ((1, "off"), (2, "1:128"), (5, "1:16"), (8, "1:2")):
             out.append(case("rates", f"{NAMES[preset]}, telemetry ratio to {name} and back, steady", preset,
                             [f"tlm,at=10,len=10,value={value}"], events=["tlm"]))
             for off in (0.3, 1.0, 2.0):
                 out.append(case("rates", f"{NAMES[preset]}, telemetry ratio to {name} during the handshake", preset,
                                 ["reboot,end=rx,at=10", f"tlm,at={10 + off},value={value}"], events=["tlm"]))
+    # Few hop channels and a big step in rate: the receiver has the least time to find the TX again.
+    for region, channels in (("EU868", 13), ("AU915", 20), ("FCC915", 40)):
+        for old, new in (("LORA_900_25HZ", "FSK_900_1000HZ_8CH"), ("LORA_900_25HZ", "LORA_900_200HZ_8CH")):
+            name = " to ".join(r.split("_900_")[1].replace("HZ", "Hz").replace("_8CH", " Full") for r in (old, new))
+            a = ["--rate", f"RATE_{old}", "--alt-rate", f"RATE_{new}", "--channels", channels]
+            out.append(case("rates", f"{region} ({channels} channels), {name} and back, steady", PRESETS["900"],
+                            ["rate,at=10,len=10"], *a, events=["rate"]))
+            for seed in range(1, 4):
+                out.append(case("rates", f"{region} ({channels} channels), {name} and back with 30% loss",
+                                PRESETS["900"], ["loss,dir=both,at=8,len=16,p=0.3", "rate,at=10,len=10"], *a,
+                                seed=seed, events=["rate"]))
     return out
 
 

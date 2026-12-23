@@ -9,7 +9,7 @@
 // Modelled in this file: the parts of src/src/tx_main.cpp and src/src/rx_main.cpp
 // that decide what goes out in each slot and when the receiver gives up. Each rule
 // names the firmware function it follows. Things not modelled: PFD timing drift,
-// RF mode cycling (lock-on-first-connection is the default), dynamic power and
+// a search through more than two packet rates, dynamic power and
 // MSP/MAVLink data. DVDA needs nothing extra here: every slot carries a freshly
 // encrypted RC packet. Gemini: the TX sends one packet on both radios; the RX
 // sends two telemetry packets or one on both radios, as rx_main.cpp
@@ -51,9 +51,11 @@ uint32_t now_ms, lost_ms;
 uint8_t tlm_denom = 1;            // ExpressLRS_currTlmDenom
 connectionState_e state = disconnected;
 uint8_t fhss_index;               // FHSSgetCurrIndex()
-uint8_t fhss_seq_len;
+uint16_t fhss_seq_len;            // 256 with 4 or 8 channels
 uint64_t rng_state, rng_boot;
 bool last_ready;
+bool saving;                      // in config.Commit(): main loop blocked, radio idle
+uint32_t save_since;
 
 // TX
 uint32_t tx_channels[CRSF_NUM_CHANNELS];
@@ -80,9 +82,35 @@ bool rf_locked;                   // LockRFmode: set on the first connection (lo
 uint32_t rf_last_cycled;          // RFmodeLastCycled
 uint8_t rf_multiplier;            // RFmodeCycleMultiplier
 uint8_t locked_rate;              // murmurLockedRate: the rate of the last connection
-bool rate_moved;                  // murmurAltRate != murmurLockedRate: a SYNC moved us off it
+bool rate_moved;                  // murmurAltRate != murmurLockedRate: the TX may be on the other rate
+bool alt_is_old;                  // murmurAltIsOld
+uint32_t got_connection_ms;       // GotConnectionMillis
 uint32_t alt_since;               // murmurAltSince
 uint8_t seen_rate;                // murmurSeenRate
+uint8_t saved_rate;               // config.GetRateInitialIdx(): in flash, so it survives a reboot
+bool counting_boots;              // config.GetPowerOnCounter() != 0: from boot to the first SYNC, or 2 s
+uint32_t boot_ms;
+bool save_pending;                // config.IsModified()
+#if defined(SIM_RX_KEEPS_LINK)
+constexpr bool kKeepsLink = true;
+#else
+constexpr bool kKeepsLink = false; // stock, and MurmurLRS without murmurSaveTentative()
+#endif
+#if defined(SIM_RX_TENTATIVE_STAYS)
+constexpr bool kTentativeStays = true;
+#else
+constexpr bool kTentativeStays = false; // cycleRfMode() leaves the rate while the session is being keyed
+#endif
+#if !defined(SIM_RX_OLD_RATE_MEMORY)
+#define SIM_RX_OLD_RATE_MEMORY 0 // murmurOldRateMemory; MurmurLRS without it forgets the old rate at once
+#endif
+#if !defined(SIM_RX_MIN_RATE_WAIT)
+#define SIM_RX_MIN_RATE_WAIT 0 // murmurMinRateWait; 0 for MurmurLRS without it
+#endif
+#if !defined(SIM_RX_HEARD_WAIT)
+#define SIM_RX_HEARD_WAIT 0 // murmurHeardWait; 0 for stock and for MurmurLRS without it
+#endif
+bool heard;                       // murmurHeard
 
 bool rng(void *, uint8_t out[16])
 {
@@ -122,7 +150,8 @@ bool on_sync_channel() { return fhss_index % cfg.fhss_channels == 0; }
 int physical_channel(uint8_t index)
 {
     const int n = cfg.fhss_channels, pos = index % n;
-    return pos == 0 ? 0 : 1 + ((pos - 1) * 7 + (index / n) * 13) % (n - 1);
+    const int step = (n - 1) % 7 ? 7 : 5; // no common factor with n - 1
+    return pos == 0 ? 0 : 1 + ((pos - 1) * step + (index / n) * 13) % (n - 1);
 }
 
 void nonce_advance()
@@ -155,6 +184,12 @@ void apply_alt_rate()
     cfg = next;
     fhss_seq_len = (256 / cfg.fhss_channels) * cfg.fhss_channels;
     OtaUpdateSerializers((OtaSwitchMode_e)cfg.switch_mode, cfg.packet_size);
+}
+
+void start_save()
+{
+    saving = true;
+    save_since = now_ms;
 }
 
 // ----------------------------------------------------------------- TX model
@@ -258,6 +293,10 @@ unsigned lq_count()
 void lost_connection()
 {
     if (state == disconnected) return;
+    if (state == connected) {
+        seen_rate = UINT8_MAX;
+        if ((int32_t)(last_valid_ms - got_connection_ms) > SIM_RX_OLD_RATE_MEMORY) rate_moved = false;
+    }
     state = disconnected;
     timer_running = false;
     lost_ms = now_ms;
@@ -268,12 +307,22 @@ void lost_connection()
 #endif
 }
 
+// config.SetRateInitialIdx()
+void set_saved_rate(uint8_t rate)
+{
+    save_pending |= rate != saved_rate;
+    saved_rate = rate;
+}
+
 // rx_main.cpp TentativeConnection()
 void tentative_connection()
 {
     state = tentative;
     timer_running = true;
     rf_last_cycled = now_ms; // give another 3 sec for lock to occur
+    set_saved_rate(rate_next ? alt.rate_enum : cfg.rate_enum);
+    save_pending |= counting_boots; // SetPowerOnCounter(0)
+    counting_boots = false;
 }
 
 #if defined(SIM_RX_SYNC_GUARD)
@@ -377,6 +426,24 @@ int send_tlm(uint8_t *buf)
 // rx_main.cpp loop(): timeouts and the tentative -> connected test
 void rx_loop()
 {
+    saving = false;
+    if (save_pending) { // CheckConfigChangePending()
+        save_pending = false;
+        if (kKeepsLink && state == tentative && !rate_next) { // murmurSaveTentative(), api_slot() ends it
+            start_save();
+            return;
+        }
+        lost_connection(); // saving drops the link
+        if (rate_next) apply_alt_rate();
+        rate_next = false;
+        start_save();
+        return;
+    }
+    if (counting_boots && now_ms - boot_ms > 2000) { // setupConfigAndPocCheck()
+        counting_boots = false;
+        start_save();
+        return;
+    }
     if (state != disconnected && rate_next) { // forced air rate change
         lost_connection();
         apply_alt_rate();
@@ -391,13 +458,19 @@ void rx_loop()
     // cycleRfMode(): before the first connection, try the other rate (only two exist here).
     const uint32_t cycle_ms = 11U * cfg.fhss_channels * cfg.hop_interval * cfg.interval_us / 10000U;
 #if defined(SIM_RX_SYNC_GUARD)
-    // cycleRfMode(): a locked receiver alternates with its locked rate after a SYNC moved it.
+    // cycleRfMode(): a locked receiver alternates with its locked rate after a SYNC moved it, and
+    // with the old rate for a while after a change.
     if (have_alt && rf_locked && state == disconnected) {
+        const uint32_t wait = alt_is_old && cfg.rate_enum != locked_rate
+            ? cycle_ms + cfg.sync_disconnected_ms : std::max<uint32_t>(4 * cycle_ms, SIM_RX_MIN_RATE_WAIT);
         if (cfg.rate_enum != seen_rate) {
             seen_rate = cfg.rate_enum;
             alt_since = now_ms;
-            if (cfg.rate_enum != locked_rate) rate_moved = true;
-        } else if (rate_moved && now_ms - alt_since > 4 * cycle_ms) {
+            if (cfg.rate_enum != locked_rate) {
+                rate_moved = true;
+                alt_is_old = false;
+            }
+        } else if (rate_moved && now_ms - alt_since > wait) {
             alt_since = last_sync_ms = now_ms;
             apply_alt_rate();
             seen_rate = cfg.rate_enum;
@@ -405,9 +478,11 @@ void rx_loop()
         }
     }
 #endif
-    if (have_alt && state != connected && !rf_locked && now_ms - rf_last_cycled > cycle_ms * rf_multiplier) {
+    const uint32_t stay = std::max<uint32_t>(cycle_ms * rf_multiplier, heard ? SIM_RX_HEARD_WAIT : 0);
+    if (have_alt && (state == disconnected || (state == tentative && !kTentativeStays)) && !rf_locked && now_ms - rf_last_cycled > stay) {
         rf_last_cycled = last_sync_ms = now_ms;
         apply_alt_rate();
+        heard = false;
         lq_reset();
         rf_multiplier = 1;
     }
@@ -420,9 +495,11 @@ void rx_loop()
 #endif
         lq_count() > 4) {
         state = connected;
-        rf_locked = true; // GotConnection(): lock-on-first-connection (the default)
+        got_connection_ms = now_ms;
+        if (rf_locked && cfg.rate_enum != locked_rate) rate_moved = alt_is_old = SIM_RX_OLD_RATE_MEMORY;
+        else rate_moved &= alt_is_old;
         locked_rate = seen_rate = cfg.rate_enum;
-        rate_moved = false;
+        rf_locked = true; // GotConnection(): lock-on-first-connection (the default)
     }
 }
 #endif
@@ -436,6 +513,9 @@ void boot(uint32_t t)
         1;
 #else
         0;
+#endif
+#if defined(SIM_RX)
+    if (cfg.rate_enum != saved_rate) apply_alt_rate(); // starts on the saved rate
 #endif
     ++rng_boot;
     rng_state = cfg.seed ^ (rng_boot * 0xD1B54A32D192ED03ULL);
@@ -451,6 +531,7 @@ void boot(uint32_t t)
     state = disconnected;
     last_ready = false;
     gemini_pending = false;
+    saving = false;
 #if defined(SIM_TX)
     sync_last_sent = 0;
     sync_slot = 0;
@@ -464,7 +545,11 @@ void boot(uint32_t t)
     last_valid_ms = last_sync_ms = t;
     model_match = false;
     rate_next = false;
+    save_pending = false;
+    counting_boots = true;
+    boot_ms = t;
     rf_locked = false;
+    heard = false;
     rate_moved = false;
     rf_last_cycled = t;
     rf_multiplier = 5; // RFmodeCycleMultiplierSlow / 2 at boot
@@ -476,7 +561,7 @@ void boot(uint32_t t)
 }
 
 // ----------------------------------------------------------------- API
-void api_init(const EpConfig *c) { cfg = *c; rng_boot = 0; boot(0); }
+void api_init(const EpConfig *c) { cfg = *c; saved_rate = cfg.rate_enum; rng_boot = 0; boot(0); }
 void api_reboot(uint32_t t) { boot(t); }
 
 void api_slot(uint32_t t)
@@ -487,16 +572,21 @@ void api_slot(uint32_t t)
     // TXdoneISR(): the slot after nonce N-1 is telemetry when N % denom == 0.
     tx_listening = tlm_denom != 1 && OtaNonce % tlm_denom == 0;
 #else
+    if (timer_running) nonce_advance(); // HWtimerCallbackTock()
+    if (saving && timer_running) { // murmurSaveTentative() goes on at the next hop after the save
+        if (t - save_since > cfg.save_ms && OtaNonce % cfg.hop_interval == 0) saving = false;
+        return;
+    }
     if (lq_current) lq_bits[lq_pos / 8] |= 1 << (lq_pos % 8);
     else lq_bits[lq_pos / 8] &= ~(1 << (lq_pos % 8));
     lq_pos = (lq_pos + 1) % 100;
     lq_current = false;
-    if (timer_running) nonce_advance(); // HWtimerCallbackTock()
 #endif
 }
 
 int api_transmit(uint8_t *buf)
 {
+    if (saving) return 0;
 #if defined(SIM_TX)
     return tx_listening ? 0 : send_rc(buf);
 #else
@@ -530,11 +620,13 @@ int api_channel2()
 
 bool process(const uint8_t *buf)
 {
+    if (saving) return false;
     WORD_ALIGNED_ATTR OTA_Packet_s pkt = {};
     memcpy(&pkt, buf, cfg.packet_size);
 #if defined(SIM_TX)
     return tx_listening && tx_receive(&pkt);
 #else
+    heard = true;
     return rx_receive(&pkt);
 #endif
 }
@@ -557,6 +649,7 @@ void api_receive(const uint8_t *a, const uint8_t *b, uint32_t t)
 void api_loop(uint32_t t)
 {
     now_ms = t;
+    if (saving && (timer_running || t - save_since < cfg.save_ms)) return;
 #if defined(MURMUR_ENCRYPT)
     MurmurPoll(t);
 #endif
@@ -566,7 +659,12 @@ void api_loop(uint32_t t)
     if (MurmurSessionChanged && MurmurSessionChanged()) sync_spam = 1;
 #endif
     // CheckConfigChangePending()/ChangeRadioParams(): switch once the spam has gone out.
-    if (rate_pending && !sync_spam) {
+    if (rate_pending && (saving || !sync_spam)) {
+        if (!saving) { // ConfigChangeCommit() saves first
+            start_save();
+            return;
+        }
+        saving = false;
         rate_pending = false;
         apply_alt_rate();
         fhss_index = 0;

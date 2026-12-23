@@ -64,6 +64,8 @@ struct Options {
     double shadow_db = 4, shadow_tau = 2, fast_db = 2, dl_loss = 0.5, ul_loss = 0.02;
     double tx_dbm = NAN, rx_dbm = NAN;
     int tlm = 0;           // expresslrs_tlm_ratio_e, 0 = Std
+    int channels = 0;      // FHSS channels, 0 = the preset's
+    int save_ms[2] = {5, 35}; // settings save at the TX (ESP32, one entry) and the RX (ESP8285, a flash sector)
     unsigned seed = 1;
     bool json = false;
     std::vector<std::string> faults; // --fault specs, see usage()
@@ -219,12 +221,13 @@ public:
             c.tlm_default = r->tlm_default;
             c.tlm_configured = o.tlm;
             c.rate_enum = r->enum_rate;
-            c.fhss_channels = p.channels;
+            c.fhss_channels = o.channels ? o.channels : p.channels;
             c.switch_mode = p.switch_mode;
             c.disconnect_ms = r->disconnect_ms;
             c.rx_lock_ms = r->rx_lock_ms;
             c.sync_disconnected_ms = r->sync_disconnected_ms;
             c.sync_connected_ms = r->sync_connected_ms;
+            c.save_ms = o.save_ms[i];
             c.gemini = su.gemini;
             const uint8_t uid[6] = {0x4d, 0x75, 0x72, 0x6d, 0x75, 0x72};
             memcpy(c.uid, uid, 6);
@@ -724,7 +727,7 @@ void usage()
          "        [--tlm N] [--max-km KM] [--env-loss DB] [--tx-dbm DBM] [--rx-dbm DBM]\n"
          "        [--dl-loss P] [--ul-loss P] [--seed N] [--csv FILE] [--json] [--list]\n"
          "        [--setup single|switch|true|gemini|xband] [--family F --rate RATE_...] [--lib-dir DIR]\n"
-         "        [--tx-family F] [--rx-family F]\n"
+         "        [--tx-family F] [--rx-family F] [--channels N] [--tx-save-ms MS] [--rx-save-ms MS]\n"
          "        [--scenario faults] [--fault SPEC]... [--fault-seed N] [--alt-rate RATE_...] [--ppm-tx N] [--ppm-rx N] [--ms-offset MS]\n"
          "Fault SPEC is type,key=value,... with at=S len=S (seconds), e.g.\n"
          "  loss,dir=up|dn|both,p=P         random loss, p=1 is a blackout\n"
@@ -769,6 +772,9 @@ int main(int argc, char **argv)
         else if (a == "--tx-family") o.tx_family = next();
         else if (a == "--rx-family") o.rx_family = next();
         else if (a == "--rate") o.rate = next();
+        else if (a == "--channels") o.channels = atoi(next());
+        else if (a == "--tx-save-ms") o.save_ms[0] = atoi(next());
+        else if (a == "--rx-save-ms") o.save_ms[1] = atoi(next());
         else if (a == "--lib-dir") o.lib_dir = next();
         else if (a == "--json") o.json = true;
         else if (a == "--fault") o.faults.push_back(next());
@@ -784,6 +790,7 @@ int main(int argc, char **argv)
             return 0;
         } else { usage(); return 2; }
     }
+    if (o.channels && (o.channels < 3 || o.channels > 80)) { fprintf(stderr, "--channels must be 3 to 80\n"); return 2; }
     const Preset *preset = nullptr;
     Preset custom;
     std::string custom_desc;

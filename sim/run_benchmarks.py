@@ -186,7 +186,7 @@ def benchmark():
            "- Whoop onboard receivers (Meteor75 Pro, Mario 25 mini): SX128x family, 50 mW (17 dBm) telemetry; V12 Max at 250 mW for that pairing. Not confirmed from spec sheets.",
            "- The V12 Max has one LR1121, so the dual-radio rows (true diversity, Gemini, Xband) stand for a dual-radio TX module talking to the XR4.",
            "- Packet intervals, telemetry ratios, hop intervals, packet sizes, sensitivities and timeouts come from `src/src/common.cpp` via `gen_tables.py`.",
-           "- Not modelled: CPU time (ESP8285 interrupt budget), PFD drift, RF mode cycling, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays.", ""]
+           "- Not modelled: CPU time (ESP8285 interrupt budget), PFD drift, a search through more than two packet rates, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays.", ""]
     return md
 
 

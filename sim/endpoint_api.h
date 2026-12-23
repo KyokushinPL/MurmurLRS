@@ -16,12 +16,13 @@ typedef struct {
     uint8_t tlm_default;        // expresslrs_tlm_ratio_e from the rate table
     uint8_t tlm_configured;     // user telemetry setting, 0 = Std
     uint8_t rate_enum;          // expresslrs_RFrates_e, carried in SYNC
-    uint8_t fhss_channels;      // 40 for FCC915, 80 for ISM2400
+    uint8_t fhss_channels;      // 40 for FCC915, 13 for EU868, 80 for ISM2400
     uint8_t switch_mode;        // OtaSwitchMode_e: 0 8ch/wide, 1 16ch/hybrid, 2 12ch
     uint16_t disconnect_ms;     // RFperf DisconnectTimeoutMs
     uint16_t rx_lock_ms;        // RFperf RxLockTimeoutMs
     uint16_t sync_disconnected_ms;
     uint16_t sync_connected_ms;
+    uint16_t save_ms;           // config.Commit(): how long saving the settings blocks
     uint8_t gemini;             // 1: Gemini (two frequencies), 2: Gemini Xband (900 MHz + 2.4 GHz)
     uint8_t uid[6];
     uint64_t seed;              // simulation-only challenge RNG seed

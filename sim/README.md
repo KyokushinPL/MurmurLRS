@@ -11,12 +11,14 @@ Runs a MurmurLRS (or stock ExpressLRS) transmitter and receiver against each oth
 | Session handshake, fragment mailboxes, rekey rules | Real: `src/lib/MurmurLink`, `src/lib/MurmurSession` |
 | Packet interval, telemetry ratio, hop interval, packet size, time on air, sensitivity, timeouts | Real tables from `src/src/common.cpp`, extracted by `gen_tables.py` |
 | Which packet goes out in each slot, SYNC timing, telemetry slots, RX connection states and failsafe | Modelled in `endpoint.cpp`, following `tx_main.cpp` and `rx_main.cpp`; each rule names its firmware function |
+| Saving settings | Modelled in `endpoint.cpp`: the flash write blocks that end's main loop and radio. Both ends save a new packet rate, and the receiver also saves its power-on counter on the first SYNC after a restart. `murmurSaveTentative()` keeps the new connection meanwhile, without it the receiver drops it. `--tx-save-ms` (default 5, about what an ESP32 needs for one entry) and `--rx-save-ms` (default 35, an ESP8285 rewriting a flash sector) |
+| How the receiver looks for the transmitter's packet rate | Modelled in `endpoint.cpp`, following `cycleRfMode()`. The Makefile reads its rules and waiting times from `rx_main.cpp`. Only two rates exist here, the current one and `--alt-rate`. A real receiver that has restarted searches up to 20, so if it leaves the right one, it needs much longer to come back than it does here |
 | Radio channel | Modelled in `linksim.cpp`: free-space path loss plus environment loss, shared shadowing, slow fading per antenna or frequency, per-packet fading, a logistic packet-error curve around the rate's sensitivity |
 | Dual radios | Modelled in `linksim.cpp` and `endpoint.cpp`: one RF trial per receiving radio, interrupt order, and the second-packet check of `CheckForSecondPacket()` |
 
 Each endpoint is a shared library with its own copy of the firmware globals, so TX and RX run in one process without touching each other's state. Every decoded RC frame is compared with what the TX sent; a mismatch is counted as a channel error.
 
-Not modelled: CPU time (so the ESP8285 interrupt budget is not tested), PFD timing drift, RF mode cycling (lock-on-first-connection is the ELRS default), dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays, and physical boot time.
+Not modelled: CPU time (so the ESP8285 interrupt budget is not tested), PFD timing drift, a search through more than two packet rates, dynamic power, MSP/MAVLink traffic, flight-controller failsafe delays, and physical boot time.
 
 ## Build and run
 
@@ -56,7 +58,7 @@ The encryption key comes from `MURMUR_BINDING_PHRASE`, default the public CI fix
 | `gemini` | two radios on two frequencies | two radios on two frequencies |
 | `xband` | Gemini with 900 MHz and 2.4 GHz at once (Xband rates only) | same |
 
-`--family F --rate RATE_...` runs any row of the rate tables (`--list` shows them) with the same family at both ends, 1 W TX and 100 mW telemetry.
+`--family F --rate RATE_...` runs any row of the rate tables (`--list` shows them) with the same family at both ends, 1 W TX and 100 mW telemetry. `--channels N` sets the number of hop channels, which depends on the region: 13 for EU868, 20 for AU915. The default is 40 (FCC915), or 80 on 2.4 GHz.
 
 ## Scenarios
 
