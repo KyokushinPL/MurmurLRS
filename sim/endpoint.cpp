@@ -64,6 +64,13 @@ uint32_t last_tlm_ms;             // LastTLMpacketRecv_Ms
 bool tx_listening;                // TelemetryRcvPhase == ttrpExpectingTelem
 bool rate_pending;                // config.GetRate() != current rate, waiting for the spam to end
 uint8_t sync_spam_after;          // syncSpamCounterAfterRateChange
+bool tlm_since_rate_change;       // tlmSinceRateChange
+#if defined(SIM_TX_SYNC_BURST)
+constexpr bool kSpamUntilTlm = true;
+#else
+constexpr bool kSpamUntilTlm = false; // stock, and MurmurLRS before tlmSinceRateChange
+#endif
+constexpr uint8_t kSpamAfter = kSpamUntilTlm ? 40 : 10; // syncSpamAmountAfterRateChange
 
 // RX
 bool timer_running;
@@ -199,7 +206,8 @@ int send_rc(uint8_t *buf)
         if (sync_spam) --sync_spam;
         if (sync_spam_after && rate == cfg.rate_enum) {
             --sync_spam_after;
-            if (state == connected) sync_spam_after = 0; // connected again after the change
+            // connected again after the change
+            if (state == connected && (tlm_since_rate_change || !kSpamUntilTlm)) sync_spam_after = 0;
         }
         if (spam) sync_slot = 0;
         pkt.std.type = PACKET_TYPE_SYNC;
@@ -240,6 +248,7 @@ bool tx_receive(OTA_Packet_s *pkt)
     if (pkt->std.type == PACKET_TYPE_SESSION) return true;
 #endif
     last_tlm_ms = now_ms;
+    tlm_since_rate_change = true;
     return true;
 }
 #endif
@@ -457,6 +466,7 @@ void boot(uint32_t t)
     sync_spam = 0;
     sync_spam_after = 0;
     rate_pending = false;
+    tlm_since_rate_change = false;
     last_tlm_ms = 0;
     tx_listening = false;
 #else
@@ -574,7 +584,8 @@ void api_loop(uint32_t t)
 #if defined(MURMUR_ENCRYPT)
         MurmurResetCounter();
 #endif
-        sync_spam_after = 10;
+        tlm_since_rate_change = false;
+        sync_spam_after = kSpamAfter;
     }
     update_connection();
 #else
@@ -631,7 +642,7 @@ void api_switch_rate()
     if (!have_alt || rate_pending) return;
     rate_pending = true;
     sync_spam = 3;
-    sync_spam_after = 10;
+    sync_spam_after = kSpamAfter;
 #endif
 }
 
