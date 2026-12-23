@@ -71,6 +71,11 @@ constexpr bool kSpamUntilTlm = true;
 constexpr bool kSpamUntilTlm = false; // stock, and MurmurLRS before tlmSinceRateChange
 #endif
 constexpr uint8_t kSpamAfter = kSpamUntilTlm ? 40 : 10; // syncSpamAmountAfterRateChange
+#if defined(SIM_TX_LONG_ANNOUNCE)
+constexpr bool kLongAnnounce = true;
+#else
+constexpr bool kLongAnnounce = false; // stock, and MurmurLRS before SyncSpamAmountBeforeChange()
+#endif
 
 // RX
 bool timer_running;
@@ -573,7 +578,7 @@ void api_loop(uint32_t t)
 #if defined(SIM_TX)
 #if defined(MURMUR_ENCRYPT)
     // tx_main.cpp loop(): announce a session change with sync spam (absent in older revisions).
-    if (MurmurSessionChanged && MurmurSessionChanged()) sync_spam = 1;
+    if (MurmurSessionChanged && MurmurSessionChanged() && !(kLongAnnounce && sync_spam)) sync_spam = 1; // RequestSync()
 #endif
     // CheckConfigChangePending()/ChangeRadioParams(): switch once the spam has gone out.
     if (rate_pending && !sync_spam) {
@@ -642,6 +647,12 @@ void api_switch_rate()
     if (!have_alt || rate_pending) return;
     rate_pending = true;
     sync_spam = 3;
+    if (kLongAnnounce) { // SyncSpamAmountBeforeChange()
+        const uint32_t hop_cycle = alt.fhss_channels * alt.hop_interval * alt.interval_us;
+        const uint32_t slots_per_sync = tlm_denom == 2 ? cfg.hop_interval : 2;
+        const uint32_t after_first = std::min<uint32_t>(120000, hop_cycle) / (slots_per_sync * cfg.interval_us);
+        sync_spam = std::min<uint32_t>(std::max<uint32_t>(1 + after_first, 3), 10);
+    }
     sync_spam_after = kSpamAfter;
 #endif
 }

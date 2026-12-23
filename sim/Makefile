@@ -22,6 +22,7 @@ MURMUR_C   := $(SRC)/lib/MurmurEncrypt/murmur.c $(SRC)/lib/MurmurEncrypt/ascon.c
 # endpoint.cpp models tx_main.cpp and rx_main.cpp, so it follows the rules of the tree being built.
 RX_MODEL   := $(shell grep -q murmurLinkProven $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_SYNC_GUARD)
 TX_MODEL   := $(shell grep -q tlmSinceRateChange $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_SYNC_BURST)
+TX_MODEL   += $(shell grep -q SyncSpamAmountBeforeChange $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_LONG_ANNOUNCE)
 
 ENDPOINTS := $(BUILD)/ep_tx_stock.so $(BUILD)/ep_rx_stock.so $(BUILD)/ep_tx_murmur.so $(BUILD)/ep_rx_murmur.so
 
