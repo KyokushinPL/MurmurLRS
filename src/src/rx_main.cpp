@@ -2281,6 +2281,11 @@ void loop()
 
     CheckConfigChangePending();
     executeDeferredFunction(micros());
+#if defined(MURMUR_ENCRYPT)
+    // A SYNC sets its times from the radio's interrupt, and saving settings takes a while. A clock
+    // older than theirs would look like a timeout below and end the new connection.
+    now = millis();
+#endif
 
     if (connectionState > MODE_STATES)
     {
