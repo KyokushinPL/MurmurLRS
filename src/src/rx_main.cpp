@@ -935,6 +935,16 @@ static void murmurStopTimer()
     // An ESP8285 stops its servo outputs after 50ms without this, and a save often follows
     PWM.feedWatchdog();
 }
+
+// The link is lost, or a SYNC that does not fit starts it over
+static void ICACHE_RAM_ATTR murmurConnectionEnds()
+{
+    if (connectionState != connected)
+        return;
+    murmurSeenRate = UINT8_MAX; // cycleRfMode() starts with a full wait on this rate
+    if ((int32_t)(LastValidPacket - GotConnectionMillis) > murmurOldRateMemory)
+        murmurAltRate = murmurLockedRate;
+}
 #endif
 
 void LostConnection(bool resumeRx)
@@ -949,12 +959,7 @@ void LostConnection(bool resumeRx)
     extern void MurmurResetCounter();
     MurmurResetCounter();
     if (connectionState != disconnected) murmurLostMillis = millis();
-    if (connectionState == connected)
-    {
-        murmurSeenRate = UINT8_MAX; // cycleRfMode() starts with a full wait on this rate
-        if ((int32_t)(LastValidPacket - GotConnectionMillis) > murmurOldRateMemory)
-            murmurAltRate = murmurLockedRate;
-    }
+    murmurConnectionEnds();
 #endif
 
     setConnectionState(disconnected); //set lost connection
@@ -988,6 +993,9 @@ void LostConnection(bool resumeRx)
 
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
+#if defined(MURMUR_ENCRYPT)
+    murmurConnectionEnds();
+#endif
     PFDloop.reset();
     setConnectionState(tentative);
     connectionHasModelMatch = false;
@@ -2532,7 +2540,8 @@ void loop()
         RFmodeLastCycled = now;         // reset this variable to stop rf mode switching and add extra time
     }
 
-    if (connectionState == tentative && (now - LastSyncPacket > ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
+    // A SYNC may have come in since the clock was read. The difference is negative then, not a timeout.
+    if (connectionState == tentative && ((int32_t)(now - LastSyncPacket) > (int32_t)ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
     {
         DBGLN("Bad sync, aborting");
         LostConnection(true);
