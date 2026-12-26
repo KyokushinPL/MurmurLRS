@@ -9,6 +9,7 @@
 #include "CRSFParameters.h"
 #include "MeanAccumulator.h"
 #include "PFD.h"
+#include "PWM.h"
 #include "dynpower.h"
 #include "freqTable.h"
 #include "msp.h"
@@ -927,9 +928,12 @@ static void murmurStopTimer()
     const uint32_t lastTock = PFDloop.getIntEventTime();
     if (hwTimer::running)
     {
-        while(micros() - lastTock > 250 && PFDloop.getIntEventTime() == lastTock);
+        // The web server runs in its own task and may stop the timer meanwhile
+        while(hwTimer::running && micros() - lastTock > 250 && PFDloop.getIntEventTime() == lastTock);
         hwTimer::stop();
     }
+    // An ESP8285 stops its servo outputs after 50ms without this, and a save often follows
+    PWM.feedWatchdog();
 }
 #endif
 
@@ -2275,7 +2279,18 @@ static bool murmurSaveTentative()
     // Do what the missed tocks would have done, up to the next one that hops. That one is
     // left to the timer, because HandleFHSS() then also sets the channel.
     extern void MurmurTrackNonce();
-    uint32_t nextTock = PFDloop.getIntEventTime() + rate->interval;
+    // The timer started right at the end of the SYNC. Only packets that pass the check move it
+    // to its place behind them, and until then a small drift can make it count one of them
+    // twice. The SYNC says where that place is, so go there at once. It can be more than half a
+    // slot away (F500), so first find out how long after the end of a packet the tocks come.
+    const int32_t slack = std::max(rate->interval - 2 * ExpressLRS_currAirRate_RFperfParams->TOA, (int32_t)PACKET_TO_TOCK_SLACK);
+    int32_t behind = (int32_t)(PFDloop.getIntEventTime() + slack - PFDloop.getExtEventTime()) % rate->interval;
+    if (behind > rate->interval * 3 / 4)
+        behind -= rate->interval;
+    else if (behind < -rate->interval / 4)
+        behind += rate->interval;
+    hwTimer::phaseShift(0); // included here
+    uint32_t nextTock = PFDloop.getIntEventTime() + rate->interval + slack - behind;
     while ((int32_t)(nextTock - micros()) < 500 || (uint8_t)(OtaNonce + 1) % rate->FHSShopInterval != 0)
     {
         OtaNonce++;
@@ -2284,7 +2299,8 @@ static bool murmurSaveTentative()
             FHSSgetNextFreq();
         nextTock += rate->interval;
     }
-    while ((int32_t)(nextTock - micros()) > 100);
+    while ((int32_t)(nextTock - micros()) > 100)
+        PWM.feedWatchdog();
 
     // WiFi runs in its own task and may have stopped the radio by now
     if (connectionState != tentative)
