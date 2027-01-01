@@ -38,6 +38,8 @@ public:
     void enableInterrupts();
     void end();
     void reset();
+    bool answers(SX12XX_Radio_Number_t radioNumber);
+    void resetHanging();
 
     void ICACHE_RAM_ATTR WriteCommand(SX1280_RadioCommands_t command, uint8_t val, SX12XX_Radio_Number_t radioNumber, uint32_t busyDelay = 15);
     void ICACHE_RAM_ATTR WriteCommand(SX1280_RadioCommands_t opcode, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber, uint32_t busyDelay = 15);
@@ -74,4 +76,9 @@ private:
     static constexpr uint32_t DIO_HOLDOFF_US = 20;
     void ICACHE_RAM_ATTR DioHoldoff();
 
+    static constexpr uint8_t HANGS = 25; // so many timeouts in a row
+    static constexpr uint32_t START_US = 100000; // longer than a chip needs to start
+    uint8_t busyTimeouts[2] = {};
+    uint32_t busySince[2] = {};
+    static bool ICACHE_RAM_ATTR WaitOnPin(int pin, uint8_t &timeouts, uint32_t &since);
 };

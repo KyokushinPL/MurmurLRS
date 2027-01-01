@@ -154,6 +154,20 @@ void SX127xDriver::startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber)
   cwRepeat(radioNumber);
 }
 
+/***
+ * @brief: What a chip forgets when it is reset, except what Config() sets. Config() leaves out what it thinks is unchanged,
+ * so make it set everything
+ ***/
+void SX127xDriver::SetupChips()
+{
+  currBW = (SX127x_Bandwidth)0xFF;
+  currSF = (SX127x_SpreadingFactor)0xFF;
+  currPreambleLen = 0;
+  if (pwrPending == PWRPENDING_NONE)
+    pwrPending = pwrCurrent;
+  CommitOutputPower();
+}
+
 void SX127xDriver::ConfigLoraDefaults()
 {
   hal.writeRegister(SX127X_REG_OP_MODE, SX127x_OPMODE_SLEEP, SX12XX_Radio_All);

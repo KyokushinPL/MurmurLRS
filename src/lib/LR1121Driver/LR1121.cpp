@@ -122,6 +122,28 @@ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
         return false;
     }
 
+    SetupChips();
+
+    // 2.1.3.1 CalibImage
+    uint8_t CalImagebuf[2];
+    CalImagebuf[0] = ((minimumFrequency / 1000000 ) - 1) / 4;       // Freq1 = floor( (fmin_mhz - 1)/4)
+    CalImagebuf[1] = 1 + ((maximumFrequency / 1000000 ) + 1) / 4;   // Freq2 = ceil( (fmax_mhz + 1)/4)
+    hal.WriteCommand(LR11XX_SYSTEM_CALIBRATE_IMAGE_OC, CalImagebuf, sizeof(CalImagebuf), SX12XX_Radio_All);
+
+    hal.IsrCallback_1 = &LR1121Driver::IsrCallback_1;
+    hal.IsrCallback_2 = &LR1121Driver::IsrCallback_2;
+    hal.enableInterrupts();
+    return true;
+}
+
+/***
+ * @brief: What a chip forgets when it is reset, except what Config() sets. The image calibration isn't here either: it may
+ * take longer than the next command waits for, and it only helps against a strong signal on the image frequency
+ ***/
+void LR1121Driver::SetupChips()
+{
+    hal.resetHanging();
+
     //Clear Errors
     hal.WriteCommand(LR11XX_SYSTEM_CLEAR_ERRORS_OC, SX12XX_Radio_All); // Remove later?  Might not be required???
 
@@ -162,17 +184,6 @@ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
         uint8_t RegMode[1] = {1};
         hal.WriteCommand(LR11XX_SYSTEM_SET_REGMODE_OC, RegMode, sizeof(RegMode), SX12XX_Radio_All); // Enable DCDC converter instead of LDO
     }
-
-    // 2.1.3.1 CalibImage
-    uint8_t CalImagebuf[2];
-    CalImagebuf[0] = ((minimumFrequency / 1000000 ) - 1) / 4;       // Freq1 = floor( (fmin_mhz - 1)/4)
-    CalImagebuf[1] = 1 + ((maximumFrequency / 1000000 ) + 1) / 4;   // Freq2 = ceil( (fmax_mhz + 1)/4)
-    hal.WriteCommand(LR11XX_SYSTEM_CALIBRATE_IMAGE_OC, CalImagebuf, sizeof(CalImagebuf), SX12XX_Radio_All);
-
-    hal.IsrCallback_1 = &LR1121Driver::IsrCallback_1;
-    hal.IsrCallback_2 = &LR1121Driver::IsrCallback_2;
-    hal.enableInterrupts();
-    return true;
 }
 
 // 12.2.1 SetTxCw

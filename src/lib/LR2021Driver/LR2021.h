@@ -42,6 +42,7 @@ public:
 
     void TXnb(uint8_t *data, bool sendGeminiBuffer, uint8_t *dataGemini, SX12XX_Radio_Number_t radioNumber);
     void RXnb();
+    void ClearIrqs() { ClearIrqStatus(SX12XX_Radio_All); }
 
     void StartRssiInst(SX12XX_Radio_Number_t radioNumber);
     int8_t GetRssiInst(SX12XX_Radio_Number_t radioNumber);

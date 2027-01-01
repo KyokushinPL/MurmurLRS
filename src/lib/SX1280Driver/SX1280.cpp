@@ -79,9 +79,7 @@ bool SX1280Driver::Begin()
 
     SetMode(SX1280_MODE_STDBY_RC, SX12XX_Radio_All); // Put in STDBY_RC mode.  Must be SX1280_MODE_STDBY_RC for SX1280_RADIO_SET_REGULATORMODE to be set.
 
-    uint16_t firmwareRev = (((hal.ReadRegister(REG_LR_FIRMWARE_VERSION_MSB, SX12XX_Radio_1)) << 8) | (hal.ReadRegister(REG_LR_FIRMWARE_VERSION_MSB + 1, SX12XX_Radio_1)));
-    DBGLN("Read Vers sx1280 #1: %d", firmwareRev);
-    if ((firmwareRev == 0) || (firmwareRev == 65535))
+    if (!hal.answers(SX12XX_Radio_1))
     {
         // SPI communication failed, just return without configuration
         hal.end();
@@ -89,20 +87,36 @@ bool SX1280Driver::Begin()
         return false;
     }
 
-    hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_1) | 0xC0), SX12XX_Radio_1);   //default is low power mode, switch to high sensitivity instead
+    if (GPIO_PIN_NSS_2 != UNDEF_PIN && !hal.answers(SX12XX_Radio_2))
+    {
+        // SPI communication failed, just return without configuration
+        hal.end();
+        RFAMP.TXRXdisable();
+        return false;
+    }
 
+    // Force the next power update, and the lowest power
+    pwrCurrent = PWRPENDING_NONE;
+    SetOutputPower(SX1280_POWER_MIN);
+    SetupChips();
+
+    hal.IsrCallback_1 = &SX1280Driver::IsrCallback_1;
+    hal.IsrCallback_2 = &SX1280Driver::IsrCallback_2;
+    hal.enableInterrupts();
+    return true;
+}
+
+/***
+ * @brief: What a chip forgets when it is reset, except what Config() sets
+ ***/
+void SX1280Driver::SetupChips()
+{
+    SetMode(SX1280_MODE_STDBY_RC, SX12XX_Radio_All);
+    hal.resetHanging();
+
+    hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_1) | 0xC0), SX12XX_Radio_1);   //default is low power mode, switch to high sensitivity instead
     if (GPIO_PIN_NSS_2 != UNDEF_PIN)
     {
-        firmwareRev = (((hal.ReadRegister(REG_LR_FIRMWARE_VERSION_MSB, SX12XX_Radio_2)) << 8) | (hal.ReadRegister(REG_LR_FIRMWARE_VERSION_MSB + 1, SX12XX_Radio_2)));
-        DBGLN("Read Vers sx1280 #2: %d", firmwareRev);
-        if ((firmwareRev == 0) || (firmwareRev == 65535))
-        {
-            // SPI communication failed, just return without configuration
-            hal.end();
-            RFAMP.TXRXdisable();
-            return false;
-        }
-
         hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_2) | 0xC0), SX12XX_Radio_2);   //default is low power mode, switch to high sensitivity instead
     }
 
@@ -123,20 +137,14 @@ transitioning from FS mode and the other from Standby mode. This causes the tx d
     }
 #endif
 
-    // Force the next power update, and the lowest power
-    pwrCurrent = PWRPENDING_NONE;
-    SetOutputPower(SX1280_POWER_MIN);
+    if (pwrPending == PWRPENDING_NONE)
+        pwrPending = pwrCurrent;
     CommitOutputPower();
     if (OPT_USE_HARDWARE_DCDC)
     {
         DBGLN("Enabling DCDC regulator");
         hal.WriteCommand(SX1280_RADIO_SET_REGULATORMODE, SX1280_USE_DCDC, SX12XX_Radio_All);        // Enable DCDC converter instead of LDO
     }
-
-    hal.IsrCallback_1 = &SX1280Driver::IsrCallback_1;
-    hal.IsrCallback_2 = &SX1280Driver::IsrCallback_2;
-    hal.enableInterrupts();
-    return true;
 }
 
 void SX1280Driver::startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber)

@@ -124,6 +124,43 @@ void SX1280Hal::reset(void)
     DBGLN("SX1280 Ready!");
 }
 
+bool SX1280Hal::answers(SX12XX_Radio_Number_t radioNumber)
+{
+    const uint16_t firmwareRev = ReadRegister(REG_LR_FIRMWARE_VERSION_MSB, radioNumber) << 8 | ReadRegister(REG_LR_FIRMWARE_VERSION_MSB + 1, radioNumber);
+    DBGLN("Read Vers sx1280 #%u: %u", radioNumber, firmwareRev);
+    return firmwareRev != 0 && firmwareRev != 0xFFFF;
+}
+
+/**
+ * @brief Only a reset brings back a chip that hangs. But one that has just lost its supply starts by itself, so wait for that
+ * first. After the reset the chip doesn't listen for a while, so set it up later.
+ */
+void SX1280Hal::resetHanging()
+{
+    WaitOnBusy(SX12XX_Radio_All); // it may be back by now
+    const uint32_t now = micros();
+    // Without a BUSY pin, a chip that hangs doesn't answer
+    bool first = now - busySince[0] > START_US && (GPIO_PIN_BUSY != UNDEF_PIN ? busyTimeouts[0] >= HANGS : !answers(SX12XX_Radio_1));
+    bool second = GPIO_PIN_NSS_2 != UNDEF_PIN && now - busySince[1] > START_US &&
+        (GPIO_PIN_BUSY_2 != UNDEF_PIN ? busyTimeouts[1] >= HANGS : !answers(SX12XX_Radio_2));
+    if (GPIO_PIN_RST_2 == UNDEF_PIN)
+    {
+        // The same pin for both: leave the other one alone if it works
+        first = first && (GPIO_PIN_NSS_2 == UNDEF_PIN || second);
+        second = false;
+    }
+    if (GPIO_PIN_RST == UNDEF_PIN || !(first || second))
+    {
+        return;
+    }
+    busySince[0] = busySince[1] = now;
+    if (first) digitalWrite(GPIO_PIN_RST, LOW);
+    if (second) digitalWrite(GPIO_PIN_RST_2, LOW);
+    delay(1);
+    if (first) digitalWrite(GPIO_PIN_RST, HIGH);
+    if (second) digitalWrite(GPIO_PIN_RST_2, HIGH);
+}
+
 void ICACHE_RAM_ATTR SX1280Hal::WriteCommand(SX1280_RadioCommands_t command, uint8_t val, SX12XX_Radio_Number_t radioNumber, uint32_t busyDelay)
 {
     WriteCommand(command, &val, 1, radioNumber, busyDelay);
@@ -232,38 +269,43 @@ void ICACHE_RAM_ATTR SX1280Hal::ReadBuffer(uint8_t offset, uint8_t *buffer, uint
     memcpy(buffer, OutBuffer + 3, size);
 }
 
+bool ICACHE_RAM_ATTR SX1280Hal::WaitOnPin(const int pin, uint8_t &timeouts, uint32_t &since)
+{
+    constexpr uint32_t wtimeoutUS = 1000U;
+    uint32_t startTime = 0;
+
+    while (digitalRead(pin) != LOW)
+    {
+#if defined(MURMUR_ENCRYPT)
+        // A chip that hangs keeps its pin up for good. Don't wait for it on and on, or the other chip is no use either
+        if (timeouts >= HANGS) return false;
+#endif
+        // Use this time to call micros().
+        uint32_t now = micros();
+        if (startTime == 0) startTime = now;
+        if ((now - startTime) > wtimeoutUS)
+        {
+            if (timeouts == 0) since = startTime;
+            timeouts++;
+            return false;
+        }
+    }
+    timeouts = 0;
+    return true;
+}
+
 bool ICACHE_RAM_ATTR SX1280Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
 {
+    bool ready = true;
     if (GPIO_PIN_BUSY != UNDEF_PIN)
     {
-        constexpr uint32_t wtimeoutUS = 1000U;
-        uint32_t startTime = 0;
-
-        while (true)
+        if (radioNumber & SX12XX_Radio_1)
         {
-            if (radioNumber == SX12XX_Radio_1)
-            {
-                if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
-            }
-            else if (radioNumber == SX12XX_Radio_2)
-            {
-                if (GPIO_PIN_BUSY_2 == UNDEF_PIN || digitalRead(GPIO_PIN_BUSY_2) == LOW) return true;
-            }
-            else if (radioNumber == SX12XX_Radio_All)
-            {
-                if (GPIO_PIN_BUSY_2 != UNDEF_PIN)
-                {
-                    if (digitalRead(GPIO_PIN_BUSY) == LOW && digitalRead(GPIO_PIN_BUSY_2) == LOW) return true;
-                }
-                else
-                {
-                    if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
-                }
-            }
-            // Use this time to call micros().
-            uint32_t now = micros();
-            if (startTime == 0) startTime = now;
-            if ((now - startTime) > wtimeoutUS) return false;
+            ready = WaitOnPin(GPIO_PIN_BUSY, busyTimeouts[0], busySince[0]);
+        }
+        if ((radioNumber & SX12XX_Radio_2) && GPIO_PIN_BUSY_2 != UNDEF_PIN)
+        {
+            ready = WaitOnPin(GPIO_PIN_BUSY_2, busyTimeouts[1], busySince[1]) && ready;
         }
     }
     else
@@ -273,7 +315,7 @@ bool ICACHE_RAM_ATTR SX1280Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
             now = micros();
         BusyDelayDuration = 0;
     }
-    return true;
+    return ready;
 }
 
 /***

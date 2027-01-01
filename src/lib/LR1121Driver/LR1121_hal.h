@@ -14,6 +14,7 @@ public:
     void enableInterrupts();
     void end();
     void reset(bool bootloader = false);
+    void resetHanging();
 
     void ICACHE_RAM_ATTR WriteCommand(uint16_t opcode, SX12XX_Radio_Number_t radioNumber);
     void ICACHE_RAM_ATTR WriteCommand(uint16_t opcode, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber);
@@ -28,5 +29,9 @@ public:
     void (*IsrCallback_2)();
 
 private:
-
+    static constexpr uint8_t HANGS = 25; // so many timeouts in a row
+    static constexpr uint32_t START_US = 300000; // a chip that starts is busy for 230 ms
+    uint8_t busyTimeouts[2] = {};
+    uint32_t busySince[2] = {};
+    static bool ICACHE_RAM_ATTR WaitOnPin(int pin, uint8_t &timeouts, uint32_t &since);
 };

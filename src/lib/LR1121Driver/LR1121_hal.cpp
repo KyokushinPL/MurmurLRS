@@ -123,6 +123,34 @@ void LR1121Hal::reset(bool bootloader)
     WaitOnBusy(SX12XX_Radio_All);
 }
 
+/**
+ * @brief Only a reset brings back a chip that hangs. But one that has just lost its supply starts by itself, so wait for that
+ * first. After the reset the chip doesn't listen for a while, so set it up later.
+ */
+void LR1121Hal::resetHanging()
+{
+    WaitOnBusy(SX12XX_Radio_All); // it may be back by now
+    const uint32_t now = micros();
+    bool first = busyTimeouts[0] >= HANGS && now - busySince[0] > START_US;
+    bool second = GPIO_PIN_BUSY_2 != UNDEF_PIN && busyTimeouts[1] >= HANGS && now - busySince[1] > START_US;
+    if (GPIO_PIN_RST_2 == UNDEF_PIN)
+    {
+        // The same pin for both: leave the other one alone if it works
+        first = first && (GPIO_PIN_NSS_2 == UNDEF_PIN || second);
+        second = false;
+    }
+    if (GPIO_PIN_RST == UNDEF_PIN || !(first || second))
+    {
+        return;
+    }
+    busySince[0] = busySince[1] = now;
+    if (first) digitalWrite(GPIO_PIN_RST, LOW);
+    if (second) digitalWrite(GPIO_PIN_RST_2, LOW);
+    delay(1);
+    if (first) digitalWrite(GPIO_PIN_RST, HIGH);
+    if (second) digitalWrite(GPIO_PIN_RST_2, HIGH);
+}
+
 void ICACHE_RAM_ATTR LR1121Hal::WriteCommand(uint16_t command, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
 {
     WORD_ALIGNED_ATTR uint8_t OutBuffer[WORD_PADDED(size + 2)] = {
@@ -159,38 +187,44 @@ void ICACHE_RAM_ATTR LR1121Hal::ReadCommand(uint8_t *buffer, uint8_t size, SX12X
     memcpy(buffer, InBuffer, size);
 }
 
-bool ICACHE_RAM_ATTR LR1121Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
+bool ICACHE_RAM_ATTR LR1121Hal::WaitOnPin(const int pin, uint8_t &timeouts, uint32_t &since)
 {
     constexpr uint32_t wtimeoutUS = 2000U; // changed due to unknown issues in a small percentage of LR1121s that some
                                            // commands may have extremely long busy times during startup, exceeding 1ms
     uint32_t startTime = 0;
 
-    while (true)
+    while (digitalRead(pin) != LOW)
     {
-        if (radioNumber == SX12XX_Radio_1)
-        {
-            if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
-        }
-        else if (radioNumber == SX12XX_Radio_2)
-        {
-            if (GPIO_PIN_BUSY_2 == UNDEF_PIN || digitalRead(GPIO_PIN_BUSY_2) == LOW) return true;
-        }
-        else if (radioNumber == SX12XX_Radio_All)
-        {
-            if (GPIO_PIN_BUSY_2 != UNDEF_PIN)
-            {
-                if (digitalRead(GPIO_PIN_BUSY) == LOW && digitalRead(GPIO_PIN_BUSY_2) == LOW) return true;
-            }
-            else
-            {
-                if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
-            }
-        }
+#if defined(MURMUR_ENCRYPT)
+        // A chip that hangs keeps its pin up for good. Don't wait for it on and on, or the other chip is no use either
+        if (timeouts >= HANGS) return false;
+#endif
         // Use this time to call micros().
         uint32_t now = micros();
         if (startTime == 0) startTime = now;
-        if ((now - startTime) > wtimeoutUS) return false;
+        if ((now - startTime) > wtimeoutUS)
+        {
+            if (timeouts == 0) since = startTime;
+            timeouts++;
+            return false;
+        }
     }
+    timeouts = 0;
+    return true;
+}
+
+bool ICACHE_RAM_ATTR LR1121Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
+{
+    bool ready = true;
+    if (radioNumber & SX12XX_Radio_1)
+    {
+        ready = WaitOnPin(GPIO_PIN_BUSY, busyTimeouts[0], busySince[0]);
+    }
+    if ((radioNumber & SX12XX_Radio_2) && GPIO_PIN_BUSY_2 != UNDEF_PIN)
+    {
+        ready = WaitOnPin(GPIO_PIN_BUSY_2, busyTimeouts[1], busySince[1]) && ready;
+    }
+    return ready;
 }
 
 void ICACHE_RAM_ATTR LR1121Hal::dioISR_1()
