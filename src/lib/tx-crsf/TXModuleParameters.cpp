@@ -501,7 +501,9 @@ void TXModuleEndpoint::handleWifiBle(propertiesCommon *item, uint8_t arg)
   switch ((commandStep_e)arg)
   {
     case lcsClick:
+#if !defined(MURMUR_ENCRYPT) // no link can also mean that the plane is out of range, and this ends the radio
       if (connectionState == connected)
+#endif
       {
         sendCommandResponse(cmd, lcsAskConfirm, textConfirm);
         return;
