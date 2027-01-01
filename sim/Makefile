@@ -26,15 +26,14 @@ RX_MODEL   := $(shell grep -q murmurLinkProven $(SRC)/src/rx_main.cpp 2>/dev/nul
 # The transmitter's: whether SYNCs go on after a rate change until telemetry is back, whether the
 # announcement fits the new rate's hop cycle, how late telemetry is before SYNCs come often again, whether
 # they go out in slot 3 of a hop instead of slot 2, for how many disconnect timeouts after a start the receiver
-# may miss a rate change, how long (ms, slots) the transmitter then looks for it on each rate, whether it does so until
-# the receiver has answered on the new rate, and whether its count starts away from the receiver's when a change is undone.
+# may miss a rate change, how long (ms, slots) the transmitter then looks for it on each rate, and whether its
+# count starts away from the receiver's when a change is undone.
 TX_MODEL   := $(shell grep -q tlmSinceRateChange $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_SYNC_BURST)
 TX_MODEL   += $(shell grep -q SyncSpamAmountBeforeChange $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_LONG_ANNOUNCE)
 TX_MODEL   += $(shell sed -n 's/.*now - LastTLMpacketRecv_Ms > .*interval \* \([0-9]*\) \/ \([0-9]*\)U.*/-DSIM_TX_SYNC_OVERDUE=\1\/\2/p' $(SRC)/src/tx_main.cpp 2>/dev/null)
 TX_MODEL   += $(shell grep -q 'secondSpamSlot = 3' $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_SPAM_SLOT3)
 TX_MODEL   += $(shell sed -n 's/.*millis() - UartConnected_Ms < \([0-9]*\)U \* .*DisconnectTimeoutMs.*/-DSIM_TX_WAITS_FOR_RX=\1/p' $(SRC)/src/tx_main.cpp 2>/dev/null)
 TX_MODEL   += $(shell sed -n 's/.*lookTime = std::max<uint32_t>.\([0-9]*\), \([0-9]*\) \* .*interval.*/-DSIM_TX_LOOK_MS=\1 -DSIM_TX_LOOK_SLOTS=\2/p' $(SRC)/src/tx_main.cpp 2>/dev/null)
-TX_MODEL   += $(shell sed -n '/^static uint32_t LookTime/,/^}/s/.*std::max<uint32_t>.\([0-9]*\), \([0-9]*\) \* .*interval.*/-DSIM_TX_LOOK_MS=\1 -DSIM_TX_LOOK_SLOTS=\2 -DSIM_TX_OLD_RATE/p' $(SRC)/src/tx_main.cpp 2>/dev/null)
 TX_MODEL   += $(shell grep -q 'ModParams == leftRate' $(SRC)/src/tx_main.cpp 2>/dev/null && echo -DSIM_TX_COUNT_AWAY)
 
 ENDPOINTS := $(BUILD)/ep_tx_stock.so $(BUILD)/ep_rx_stock.so $(BUILD)/ep_tx_murmur.so $(BUILD)/ep_rx_murmur.so
@@ -60,6 +59,9 @@ RX_MODEL  += $(shell grep -q MurmurReceiverId $(SRC)/src/rx_main.cpp 2>/dev/null
 HOP_CHECK := $(shell grep -q OtaHopIndex $(SRC)/lib/OTA/OTA.h 2>/dev/null && echo -DSIM_HOP_IN_CHECK)
 RX_MODEL  += $(HOP_CHECK)
 TX_MODEL  += $(HOP_CHECK)
+# Whether both ends look on the old and on the new rate by one timetable until they have found each other.
+RX_MODEL  += $(shell test -f $(SRC)/include/RateTurns.h && echo -DSIM_RX_RATE_TURNS)
+TX_MODEL  += $(shell test -f $(SRC)/include/RateTurns.h && echo -DSIM_TX_RATE_TURNS)
 
 all: $(BUILD)/linksim $(ENDPOINTS) $(BUILD)/reconnect
 

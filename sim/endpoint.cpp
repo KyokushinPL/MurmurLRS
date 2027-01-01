@@ -52,6 +52,13 @@ namespace {
 EpConfig cfg;
 EpConfig alt;                     // second air rate (stress tests), valid when have_alt
 bool have_alt;
+#if defined(SIM_TX_RATE_TURNS) || defined(SIM_RX_RATE_TURNS)
+// get_elrs_rateForTurns()
+RateTurns::Rate for_turns(const EpConfig &rate)
+{
+    return {rate.interval_us, (uint32_t)rate.fhss_channels * rate.hop_interval * rate.interval_us, rate.disconnect_ms};
+}
+#endif
 EpStatus st;
 uint32_t now_ms, lost_ms;
 uint8_t tlm_denom = 1;            // ExpressLRS_currTlmDenom
@@ -86,8 +93,13 @@ struct OldRate { uint8_t rate; bool announced; };
 OldRate old_rate;                 // oldRate, kNoRate if it isn't valid
 OldRate config_old_rate, saved_old_rate; // config.GetOldRate(), and the one in flash
 bool on_old_rate;                 // onOldRate
-uint8_t old_rate_looks;           // oldRateLooks
+bool left_old_rate;               // leftOldRate
 bool went_back;                   // wentBack
+uint32_t came_early;              // cameEarly_Ms
+uint8_t rate_looks;               // rateLooks
+bool calls_rx;                    // callsRx
+uint8_t hops_to_call;             // hopsToCall
+bool on_call_hop;                 // onCallHop
 uint8_t config_rate;              // config.GetRate(), saved_rate is the one in flash
 uint32_t no_answer_since;         // NoAnswerSince_Ms
 bool rx_answered;                 // rxAnswered
@@ -137,6 +149,7 @@ bool alt_is_old;                  // murmurAltIsOld
 uint32_t got_connection_ms;       // GotConnectionMillis
 uint32_t alt_since;               // murmurAltSince
 uint8_t seen_rate;                // murmurSeenRate
+bool came_with_tx;                // murmurCameWithTx
 bool counting_boots;              // config.GetPowerOnCounter() != 0: from boot to the first SYNC, or 2 s
 uint32_t boot_ms;
 bool save_pending;                // config.IsModified()
@@ -225,8 +238,13 @@ void nonce_advance()
     MurmurTrackNonce();
 #endif
     // TXdoneISR()/HandleFHSS(): hop when the new slot starts a hop period.
-    if (OtaNonce % cfg.hop_interval == 0)
+    if (OtaNonce % cfg.hop_interval == 0) {
         fhss_index = (fhss_index + 1) % fhss_seq_len;
+#if defined(SIM_TX) && defined(SIM_TX_RATE_TURNS)
+        hops_to_call = hops_to_call ? hops_to_call - 1 : RateTurns::hopsPerCall - 1;
+        on_call_hop = calls_rx && hops_to_call == 0;
+#endif
+    }
 }
 
 // SetRFLinkRate(): swap the current rate parameters with the alternative ones.
@@ -276,7 +294,7 @@ uint8_t update_tlm_ratio()
         if (MurmurSeveralReceivers() || MurmurHasJustStarted()) ratio = std::max<uint8_t>(MurmurHasJustStarted() ? TLM_RATIO_1_8 : TLM_RATIO_1_16, std::min<uint8_t>(ratio + 1, TLM_RATIO_1_2));
         else if (ratio < TLM_RATIO_1_16 && silent) ++ratio;
     }
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
     if (old_rate.rate != kNoRate && !tlm_since_rate_change) ratio = std::max<uint8_t>(ratio, TLM_RATIO_1_8);
 #endif
     if (needs_telemetry()) ratio = TLM_RATIO_1_2;
@@ -312,16 +330,20 @@ void announce_rate()
 {
     rate_pending = true;
     sync_spam = 3;
+#if defined(SIM_TX_RATE_TURNS)
+    sync_spam = RateTurns::announcements(for_turns(cfg), for_turns(alt));
+#else
     if (kLongAnnounce) { // SyncSpamAmountBeforeChange()
         const uint32_t hop_cycle = alt.fhss_channels * alt.hop_interval * alt.interval_us;
         const uint32_t slots_per_sync = tlm_denom == 2 && kSecondSpamSlot == 2 ? cfg.hop_interval : 2;
         const uint32_t after_first = std::min<uint32_t>(120000, hop_cycle) / (slots_per_sync * cfg.interval_us);
         sync_spam = std::min<uint32_t>(std::max<uint32_t>(1 + after_first, 3), 10);
     }
+#endif
     sync_spam_after = kSpamAfter;
 }
 
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
 // tx_main.cpp WantedRate()
 uint8_t wanted_rate() { return on_old_rate ? old_rate.rate : config_rate; }
 
@@ -333,10 +355,15 @@ void save_old_rate()
     rate_unsaved = rate_unsaved || !same;
 }
 
+// tx_main.cpp TurnTime()
+uint32_t turn_time() { return RateTurns::txLook(for_turns(cfg), for_turns(alt), came_early, rate_looks); }
+
 // tx_main.cpp PacketRateWillChange()
 void packet_rate_will_change(uint8_t rate)
 {
-    const bool never_left = on_old_rate && old_rate_looks == 0;
+    const uint8_t left = old_rate.rate;
+    const uint32_t look = left != kNoRate && !tlm_since_rate_change ? turn_time() : 0;
+    const bool never_left = on_old_rate && !left_old_rate;
     on_old_rate = false;
     if (never_left && rate == old_rate.rate) {
         old_rate.rate = kNoRate;
@@ -345,7 +372,7 @@ void packet_rate_will_change(uint8_t rate)
     }
     const bool goes_back = rate == old_rate.rate;
     if (old_rate.rate == kNoRate || goes_back || went_back) {
-        old_rate_looks = old_rate.rate != kNoRate;
+        left_old_rate = old_rate.rate != kNoRate;
         old_rate.rate = config_rate;
     }
     went_back = goes_back && !went_back;
@@ -353,6 +380,14 @@ void packet_rate_will_change(uint8_t rate)
     if (!old_rate.announced) {
         on_old_rate = rate != cfg.rate_enum;
         save_old_rate();
+    }
+    const uint8_t next = on_old_rate ? old_rate.rate : rate;
+    if (!look) {
+        came_early = 0;
+        rate_looks = 0;
+    } else if (next != cfg.rate_enum) {
+        const uint32_t looked = now_ms - no_answer_since;
+        came_early = next == left && looked < look ? look - looked : 0;
     }
 }
 
@@ -372,18 +407,27 @@ void check_old_rate()
         return;
     }
     if (!is_here) {
-        uint32_t look = std::max<uint32_t>(SIM_TX_LOOK_MS, SIM_TX_LOOK_SLOTS * cfg.interval_us / 1000);
-        if (on_old_rate != went_back && MurmurKeyIsShared && MurmurKeyIsShared()) {
-            if (old_rate_looks == 0) return;
-            look <<= std::min(old_rate_looks - 1, 3);
-        }
+        if (on_old_rate && !left_old_rate && MurmurKeyIsShared && MurmurKeyIsShared()) return;
+        uint32_t look = turn_time();
+        if (rx_answered) look = std::max<uint32_t>(look, 3000);
         if (now_ms - no_answer_since <= look) return;
     }
+    came_early = 0;
+    if (is_here) rate_looks = 0;
+    else if (rate_looks < UINT8_MAX) ++rate_looks;
+    hops_to_call = 1;
     old_rate.announced = old_rate.announced || is_here;
     save_old_rate();
     on_old_rate = !on_old_rate;
-    if (on_old_rate != went_back && old_rate_looks < 255) ++old_rate_looks;
+    left_old_rate = left_old_rate || on_old_rate;
     announce_rate();
+}
+
+// tx_main.cpp CallRx()
+void call_rx()
+{
+    calls_rx = old_rate.rate != kNoRate && !tlm_since_rate_change && !rx_answered && now_ms - (last_tlm_ms ? last_tlm_ms : uart_connected_ms) < 60000 &&
+        now_ms - no_answer_since > RateTurns::slotsBeforeCalls * cfg.interval_us / 1000;
 }
 #endif
 
@@ -391,7 +435,7 @@ void check_old_rate()
 // answers, or for some seconds.
 void check_waiting_rate()
 {
-#if defined(SIM_TX_LOOK_MS) && !defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_LOOK_MS)
     if (waiting_rate == kNoRate) {
         last_picked = kNoRate;
         return;
@@ -435,11 +479,17 @@ int send_rc(uint8_t *buf)
 #endif
     const uint8_t nonce_hop = OtaNonce % cfg.hop_interval;
     // syncSpamCounter, or syncSpamCounterAfterRateChange on the sync channel.
-    const bool spam = (sync_spam || (sync_spam_after && on_sync_channel())) && (nonce_hop == 1 || nonce_hop == kSecondSpamSlot);
+#if defined(SIM_TX_RATE_TURNS)
+    const bool only_sync = old_rate.rate != kNoRate && !tlm_since_rate_change;
+#else
+    constexpr bool only_sync = false;
+#endif
+    const bool spam_slot = nonce_hop == 1 || nonce_hop == kSecondSpamSlot;
+    const bool spam = on_call_hop || (sync_spam && spam_slot) || (sync_spam_after && (spam_slot || only_sync) && on_sync_channel());
     if (spam || (!skip && sync_slot / 2 <= nonce_hop && now_ms - sync_last_sent > interval && on_sync_channel())) {
         // GenerateSyncPacketData(): while spamming, announce the configured rate.
         const uint8_t rate = sync_spam && rate_pending ? alt.rate_enum : cfg.rate_enum;
-        if (sync_spam) --sync_spam;
+        if (sync_spam && !on_call_hop) --sync_spam;
         if (sync_spam_after && rate == cfg.rate_enum) {
             --sync_spam_after;
             // connected again after the change
@@ -686,17 +736,22 @@ void rx_loop()
     // cycleRfMode(): a locked receiver alternates with its locked rate after a SYNC moved it, and
     // with the old rate for a while after a change.
     if (have_alt && rf_locked && state == disconnected) {
-        const uint32_t wait = alt_is_old && cfg.rate_enum != locked_rate
+        uint32_t wait = alt_is_old && cfg.rate_enum != locked_rate
             ? cycle_ms + cfg.sync_disconnected_ms : std::max<uint32_t>(4 * cycle_ms, SIM_RX_MIN_RATE_WAIT);
+#if defined(SIM_RX_RATE_TURNS)
+        if (!alt_is_old) wait = RateTurns::rxLook(for_turns(cfg), for_turns(alt), came_with_tx);
+#endif
         if (cfg.rate_enum != seen_rate) {
             seen_rate = cfg.rate_enum;
             alt_since = now_ms;
             if (cfg.rate_enum != locked_rate) {
                 rate_moved = true;
                 alt_is_old = false;
+                came_with_tx = true;
             }
         } else if (rate_moved && now_ms - alt_since > wait) {
             alt_since = last_sync_ms = now_ms;
+            came_with_tx = false;
             apply_alt_rate();
             seen_rate = cfg.rate_enum;
             lq_reset();
@@ -744,11 +799,14 @@ void boot(uint32_t t)
 #else
         0;
 #endif
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
     old_rate = config_old_rate = saved_old_rate; // LoadOldRate()
     on_old_rate = old_rate.rate != kNoRate;
-    old_rate_looks = 1;
+    left_old_rate = true;
     went_back = false;
+    came_early = 0;
+    rate_looks = UINT8_MAX;
+    calls_rx = on_call_hop = false;
     config_rate = saved_rate;
     if (cfg.rate_enum != wanted_rate()) apply_alt_rate();
 #else
@@ -866,6 +924,9 @@ int api_channel()
     // LostConnection() parks a receiver on the sync channel until a SYNC arrives.
     if (!timer_running) return 0;
 #endif
+#if defined(SIM_TX)
+    if (on_call_hop) return 0;
+#endif
     return physical_channel(fhss_index);
 }
 
@@ -932,14 +993,22 @@ void api_loop(uint32_t t)
     // tx_main.cpp loop(): announce a session change with sync spam (absent in older revisions).
     if (MurmurSessionChanged && MurmurSessionChanged() && !(kLongAnnounce && sync_spam)) sync_spam = 1; // RequestSync()
 #endif
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
     check_old_rate();
+    call_rx();
 #else
     check_waiting_rate();
 #endif
+    bool may_save = !sync_spam;
+#if defined(SIM_TX_RATE_TURNS)
+    may_save = may_save && (rate_pending || now_ms - left_ms >= 64 * cfg.interval_us / 1000);
+#endif
     // CheckConfigChangePending()/ChangeRadioParams(): switch once the spam has gone out.
-    if ((rate_pending || rate_unsaved) && (saving || !sync_spam)) {
+    if ((rate_pending || rate_unsaved) && (saving || may_save)) {
         if (!saving && rate_unsaved) { // ConfigChangeCommit() saves first
+#if defined(SIM_TX_RATE_TURNS)
+            if (old_rate.rate != kNoRate) config_old_rate = old_rate;
+#endif
             start_save();
             return;
         }
@@ -960,9 +1029,10 @@ void api_loop(uint32_t t)
             tlm_since_rate_change = false;
             no_answer_since = now_ms;
             rx_answered = false;
+            calls_rx = on_call_hop = false;
             sync_spam_after = kSpamAfter;
         }
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
         if (rate_unsaved) { saved_rate = config_rate; saved_old_rate = config_old_rate; }
 #else
         if (rate_unsaved) saved_rate = cfg.rate_enum;
@@ -1005,7 +1075,7 @@ void api_switch_rate()
 {
 #if defined(SIM_TX)
     // TXModuleEndpoint::SetPacketRateIdx() from the Lua menu, for the rate that is not selected there.
-#if defined(SIM_TX_OLD_RATE)
+#if defined(SIM_TX_RATE_TURNS)
     if (!have_alt || rate_unsaved) return;
     const uint8_t rate = config_rate == cfg.rate_enum ? alt.rate_enum : cfg.rate_enum;
     packet_rate_will_change(rate);
