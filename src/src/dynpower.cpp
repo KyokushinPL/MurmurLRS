@@ -5,6 +5,7 @@
 #include "POWERMGNT.h"
 #include "config.h"
 #include "logging.h"
+#include "rxtx_intf.h"
 
 #if defined(TARGET_TX)
 #include <handset.h>
@@ -121,12 +122,25 @@ void DynamicPower_Update(uint32_t now)
   // =============  DYNAMIC_POWER_BOOST: Switch-triggered power boost up ==============
   // Or if telemetry is lost while armed (done up here because dynpower_updated is only updated on telemetry)
   uint8_t boostChannel = config.GetBoostChannel();
-  if ((connectionState == disconnected && isArmed) ||
+#if defined(MURMUR_ENCRYPT)
+  const bool isLost = connectionState == disconnected && LookWithSetPower(now);
+#else
+  const bool isLost = connectionState == disconnected && isArmed;
+#endif
+  if (isLost ||
     (boostChannel && (CRSF_to_BIT(ChannelData[AUX9 + boostChannel - 1]) == 0)))
   {
     DynamicPower_SetToConfigPower();
     return;
   }
+
+#if defined(MURMUR_ENCRYPT)
+  if (connectionState == disconnected)
+  {
+    POWERMGNT::setPower(MinPower);
+    return;
+  }
+#endif
 
   // How much available power is left for incremental increases
   uint8_t configPower = (uint8_t)config.GetPower();

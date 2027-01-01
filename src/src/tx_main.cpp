@@ -999,6 +999,16 @@ void ResetPower()
   // (user may be turning up the power while flying and dropping the power may compromise the link)
   if (config.GetDynamicPower())
   {
+#if defined(MURMUR_ENCRYPT)
+    // This also runs for every other setting that changes, and the TX may not know that the plane is in the air. The
+    // power goes down by itself when the signal is good
+    if (LastTLMpacketRecv_Ms)
+    {
+      if (POWERMGNT::currPower() > config.GetPower())
+        POWERMGNT::setPower((PowerLevels_e)config.GetPower());
+    }
+    else
+#endif
     if (!isArmed)
     {
       // if dynamic power enabled and not armed then set to MinPower
@@ -1032,6 +1042,24 @@ static uint32_t LookTime()
   return std::max<uint32_t>(1000, 64 * ExpressLRS_currAirRate_Modparams->interval / 1000);
 }
 
+/***
+ * @brief For dynamic power, without a link: true for the set power, false for the lowest
+ *
+ * A plane can be far away, also when the TX thinks that it isn't armed: that comes from CH5 or from the handset, and the
+ * pilot may arm with another switch. So for 5 minutes after the last telemetry it is the set power. After a start of
+ * the TX, and after these 5 minutes, one look of three has the lowest power: that keeps the TX cooler on the ground, and
+ * an RX right next to it may not hear the set power. Three, so that on two packet rates in turns both get both.
+ */
+bool LookWithSetPower(uint32_t now)
+{
+  const uint32_t lookTime = LookTime();
+  const uint32_t noAnswerSince = NoAnswerSince_Ms, lastTelemetry = LastTLMpacketRecv_Ms; // the interrupt can change them
+  return isArmed || (lastTelemetry && (int32_t)(now - lastTelemetry) < 300000) ||
+    (rxAnswered && (int32_t)(now - noAnswerSince) < (int32_t)lookTime) || now / lookTime % 3 != 0;
+}
+#endif
+
+#if defined(MURMUR_ENCRYPT)
 // After a start, and when another model is selected
 static void LoadOldRate()
 {
