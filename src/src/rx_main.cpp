@@ -355,6 +355,12 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
     FHSSuseDualBand = RadioBandMod::isBDUAL(ModParams->radio_type);
 #endif
 
+#if defined(MURMUR_ENCRYPT) && !defined(RADIO_LR2021)
+    // A radio chip forgets everything if its supply dips for a moment, and then no packet comes in any more. So while
+    // there is no link, set it up as after the start, see also cycleRfMode()
+    if (connectionState == disconnected)
+        Radio.SetupChips();
+#endif
     Radio.Config(ModParams->bw, ModParams->sf, ModParams->cr, FHSSgetInitialFreq(),
                  ModParams->PreambleLen, invertIQ, ModParams->PayloadLength
 #if defined(RADIO_SX128X)
@@ -868,6 +874,18 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     HandleFHSS();
     updateDiversity();
     bool tlmSent = HandleSendDataDl();
+#if defined(MURMUR_ENCRYPT)
+    // If the radio chip has missed a command, or one of its interrupts got lost, no packet comes in any more. Without
+    // this the RX would notice only when the link times out
+    static uint8_t missed = 0;
+    missed = LQCalc.currentIsSet() ? 0 : missed + 1;
+    if (missed >= 32 && !tlmSent)
+    {
+        missed = 0;
+        Radio.ClearIrqs();
+        Radio.RXnb();
+    }
+#endif
     updatePhaseLock();
 
     #if defined(DEBUG_RX_SCOREBOARD)
@@ -1961,6 +1979,16 @@ static void cycleRfMode(unsigned long now)
     // longer than the wait below, because the TX first has to notice that the RX has restarted.
     if (connectionState == tentative)
         return;
+
+    // A locked receiver can stay on one rate for a long time, so set up its radio chips again from time to time. A packet
+    // that comes in at that moment is lost, that is one of 100 at most
+    static uint32_t lastSetup;
+    if (LockRFmode && now - lastSetup > std::max<uint32_t>(1000, ExpressLRS_currAirRate_Modparams->interval / 10))
+    {
+        lastSetup = now;
+        SetRFLinkRate(ExpressLRS_currAirRate_Modparams->index, false);
+        Radio.RXnb();
+    }
 
     // A locked receiver keeps the rate it connected on, but a SYNC can move it. If
     // nothing answers there, alternate with the locked rate, so the receiver always
