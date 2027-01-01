@@ -110,6 +110,9 @@ static bool commitInProgress = false;
 LQCALC<100> LqTQly;
 
 volatile bool busyTransmitting;
+#if defined(MURMUR_ENCRYPT)
+static volatile uint32_t packetsStarted = 0, packetsEnded = 0; // see CheckRadioHangs()
+#endif
 #if defined(Regulatory_Domain_EU_CE_2400)
 // Set when LBT skips sending a packet, until its deferred TXdone has run. Only the main loop runs it.
 static volatile bool lbtTxDonePending;
@@ -118,6 +121,9 @@ static void LbtSkippedTxDone()
   if (lbtTxDonePending)
   {
     lbtTxDonePending = false;
+#if defined(MURMUR_ENCRYPT)
+    packetsEnded = packetsEnded - 1; // TXdoneISR() counts this one, but nothing was sent
+#endif
     Radio.TXdoneCallback();
   }
 }
@@ -558,6 +564,40 @@ uint8_t adjustSwitchModeForAirRate(OtaSwitchMode_e eSwitchMode, uint8_t packetSi
     return eSwitchMode;
 }
 
+// Give the radio all settings of a packet rate, on the first frequency of the hop sequence
+static void ConfigRadio(expresslrs_mod_settings_s *const ModParams, const bool invertIQ)
+{
+  Radio.Config(ModParams->bw, ModParams->sf, ModParams->cr, FHSSgetInitialFreq(),
+               ModParams->PreambleLen, invertIQ, ModParams->PayloadLength
+#if defined(RADIO_SX128X)
+               , OtaGetUidSeed(), OtaCrcInitializer, ModParams->radio_type
+#elif defined(RADIO_LR1121) || defined(RADIO_LR2021)
+               , ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4]
+#if defined(RADIO_LR2021)
+               ,OtaGetUidSeed(), OtaCrcInitializer
+#endif
+#endif
+               );
+
+#if defined(RADIO_LR1121) || defined(RADIO_LR2021)
+  if (FHSSuseDualBand)
+  {
+    Radio.Config(ModParams->bw2, ModParams->sf2, ModParams->cr2, FHSSgetInitialGeminiFreq(),
+                ModParams->PreambleLen2, invertIQ, ModParams->PayloadLength,
+                ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4],
+#if defined(RADIO_LR2021)
+                OtaGetUidSeed(), OtaCrcInitializer,
+#endif
+                SX12XX_Radio_2);
+  }
+#endif
+
+  if (inGeminiMode() || FHSSuseDualBand)
+  {
+    Radio.SetFrequencyReg(FHSSgetInitialGeminiFreq(), SX12XX_Radio_2, false);
+  }
+}
+
 void SetRFLinkRate(uint8_t index) // Set speed of RF link
 {
   expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
@@ -587,37 +627,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   FHSSuseDualBand = RadioBandMod::isBDUAL(ModParams->radio_type);
 #endif
 
-  Radio.Config(ModParams->bw, ModParams->sf, ModParams->cr, FHSSgetInitialFreq(),
-               ModParams->PreambleLen, invertIQ, ModParams->PayloadLength
-#if defined(RADIO_SX128X)
-               , OtaGetUidSeed(), OtaCrcInitializer, ModParams->radio_type
-#elif defined(RADIO_LR1121) || defined(RADIO_LR2021)
-               , ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4]
-#if defined(RADIO_LR2021)
-               ,OtaGetUidSeed(), OtaCrcInitializer
-#endif
-#endif
-               );
-
-#if defined(RADIO_LR1121) || defined(RADIO_LR2021)
-  if (FHSSuseDualBand)
-  {
-    Radio.Config(ModParams->bw2, ModParams->sf2, ModParams->cr2, FHSSgetInitialGeminiFreq(),
-                ModParams->PreambleLen2, invertIQ, ModParams->PayloadLength,
-                ModParams->radio_type, (uint8_t)UID[5], (uint8_t)UID[4],
-#if defined(RADIO_LR2021)
-                OtaGetUidSeed(), OtaCrcInitializer,
-#endif
-                SX12XX_Radio_2);
-  }
-#endif
+  ConfigRadio(ModParams, invertIQ);
 
   Radio.FuzzySNRThreshold = (RFperf->DynpowerSnrThreshUp == DYNPOWER_SNR_THRESH_NONE) ? 0 : (RFperf->DynpowerSnrThreshUp - RFperf->DynpowerSnrThreshDn);
-
-  if (inGeminiMode() || FHSSuseDualBand)
-  {
-    Radio.SetFrequencyReg(FHSSgetInitialGeminiFreq(), SX12XX_Radio_2, false);
-  }
 
   // InitialFreq has been set, so lets also reset the FHSS Idx and Nonce.
   FHSSsetCurrIndex(0);
@@ -691,6 +703,12 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       return;
     }
   }
+
+#if defined(MURMUR_ENCRYPT)
+  // The packet before hasn't ended, the radio chip didn't answer. So make up for the hop after it
+  if (busyTransmitting && !InBindingMode && OtaNonce % ExpressLRS_currAirRate_Modparams->FHSShopInterval == 0)
+    FHSSsetCurrIndex(FHSSptr + 1);
+#endif
 
   busyTransmitting = true;
 
@@ -844,6 +862,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   else
 #endif
   {
+#if defined(MURMUR_ENCRYPT)
+    packetsStarted = packetsStarted + 1;
+#endif
     Radio.TXnb((uint8_t*)&otaPkt, false, (uint8_t*)&otaPkt, transmittingRadio);
   }
 }
@@ -1117,12 +1138,74 @@ static void ConfigChangeCommit()
 }
 
 /***
+ * @brief Help if the packets of the TX don't end any more. Nothing else would, so control would never come back.
+ *
+ * If one interrupt of the radio chip got lost, its line stays up, and another one never comes. It is enough to clear it.
+ * If that doesn't help, the chip has lost settings, so set it up again. The RX notices only a short pause. The last resort
+ * is a restart, but not if nothing was sent since the last one: a broken chip would keep the pilot out of the menus.
+ */
+static void CheckRadioHangs()
+{
+#if defined(MURMUR_ENCRYPT)
+  static uint32_t started, ended, lastTry_Ms, lastCheck_Ms;
+  static uint8_t tries;
+  const uint32_t now = millis();
+  const uint32_t startedNow = packetsStarted;
+  const uint32_t endedNow = packetsEnded;
+  // After a pause of this loop start anew: the interrupt at the end of a packet may have had to wait as well
+  if (endedNow != ended || startedNow == started || now - lastCheck_Ms > 50)
+  {
+    lastTry_Ms = now;
+    started = startedNow;
+    ended = endedNow;
+    tries = 0;
+  }
+  else if (startedNow - started > 1 && now - lastTry_Ms > 50)
+  {
+    lastTry_Ms = now;
+    if (tries < 20)
+    {
+      ++tries;
+    }
+    else if (endedNow)
+    {
+      ESP.restart();
+    }
+    noInterrupts();
+    commitInProgress = true; // as in CheckConfigChangePending()
+    if (busyTransmitting)
+    {
+      // This packet is over now, so TXdoneISR() won't make the hop after it
+      busyTransmitting = false;
+      hopWithoutPacket();
+    }
+    interrupts();
+    Radio.SetTxIdleMode();
+    TelemetryRcvPhase = ttrpTransmitting;
+#if !defined(RADIO_LR2021)
+    if (tries > 2)
+    {
+      Radio.SetupChips();
+      ConfigRadio(ExpressLRS_currAirRate_Modparams, Radio.IQinverted);
+    }
+#endif
+    Radio.ClearIrqs();
+    commitInProgress = false;
+  }
+  lastCheck_Ms = millis(); // setting up a chip takes a while
+#endif
+}
+
+/***
  * @brief Wait for the packet in flight to finish. When LBT blocks a packet, its TXdone is
  * deferred to the main loop, so if the main loop is the caller, run that TXdone here instead
  * or busyTransmitting never clears. Other callers (devices on core 0) just wait for the loop.
  */
 static void WaitForTransmitComplete()
 {
+#if defined(MURMUR_ENCRYPT)
+  const uint32_t start = millis();
+#endif
   while (busyTransmitting)
   {
 #if defined(Regulatory_Domain_EU_CE_2400)
@@ -1132,6 +1215,13 @@ static void WaitForTransmitComplete()
     {
       LbtSkippedTxDone();
     }
+#endif
+    CheckRadioHangs();
+#if defined(MURMUR_ENCRYPT)
+    // No packet takes this long. While the handset is silent none starts, so CheckRadioHangs() can't help, and the handset
+    // can't come back before this loop goes on.
+    if (millis() - start > 100)
+      break;
 #endif
   }
 }
@@ -1181,6 +1271,9 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 
 void ICACHE_RAM_ATTR TXdoneISR()
 {
+#if defined(MURMUR_ENCRYPT)
+  packetsEnded = packetsEnded + 1;
+#endif
   if (!busyTransmitting)
   {
     return; // Already finished transmission and do not call HandleFHSS() a second time, which may hop the frequency!
@@ -2033,6 +2126,7 @@ void loop()
     return;
   }
 
+  CheckRadioHangs();
   CheckReadyToSend();
   CheckOldRate();
   CheckConfigChangePending();
