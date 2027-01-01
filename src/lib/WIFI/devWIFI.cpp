@@ -66,6 +66,9 @@ static char station_password[65];
 
 volatile bool wifiModeActive = false;
 static bool wifiStarted = false;
+#if defined(MURMUR_ENCRYPT) && defined(TARGET_RX)
+static bool wifiStartedByItself = false; // and the radio keeps running
+#endif
 bool webserverPreventAutoStart = false;
 
 static wl_status_t laststatus = WL_IDLE_STATUS;
@@ -1583,6 +1586,14 @@ static int event()
 #if defined(MURMUR_ENCRYPT)
   if (!murmur_wifi_password[0]) return DURATION_NEVER;
 #endif
+#if defined(TARGET_RX) && defined(MURMUR_ENCRYPT)
+  if (wifiStartedByItself && connectionState == connected)
+  {
+    // Nobody has asked for WiFi, and here is the TX
+    wifiStartedByItself = false;
+    wifiModeActive = false;
+  }
+#endif
   if (connectionState == wifiUpdate || connectionState > FAILURE_STATES || wifiModeActive)
   {
     if (!wifiStarted) {
@@ -1635,7 +1646,13 @@ static int timeout()
     // regardless of if .wifi_auto_on_interval is set to less
     if (!InBindingMode || firmwareOptions.wifi_auto_on_interval >= 60000 || pastAutoInterval)
     {
+#if defined(MURMUR_ENCRYPT)
+      // The RX may have restarted in flight, out of range. So go on looking for the TX
+      wifiStartedByItself = true;
+      setWifiUpdateModeLinkActive();
+#else
       setWifiUpdateMode();
+#endif
       return DURATION_IMMEDIATELY;
     }
     pastAutoInterval = true;
