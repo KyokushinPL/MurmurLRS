@@ -216,6 +216,8 @@ void TxConfig::Load()
     // Added without incrementing the version, as it is only there after a rate change that the RX hasn't answered yet
     if (nvs_get_u32(handle, "oldrate", &value) == ESP_OK)
         m_oldRate.raw = value;
+    if (nvs_get_u8(handle, "lastmodel", &value8) == ESP_OK && value8 < CONFIG_TX_MODEL_CNT)
+        m_lastModelId = value8;
 
     // fanthresh (v5)
     if (nvs_get_u8(handle, "fanthresh", &value8) == ESP_OK)
@@ -449,6 +451,7 @@ TxConfig::Commit()
         nvs_set_u32(handle, model, value);
         // Doesn't write if it is the same
         nvs_set_u32(handle, "oldrate", m_oldRate.raw);
+        nvs_set_u8(handle, "lastmodel", m_lastModelId);
     }
     if (m_modified & EVENT_CONFIG_VTX_CHANGED)
     {
@@ -859,6 +862,17 @@ TxConfig::SetModelId(uint8_t modelId)
     }
 
     return false;
+}
+
+// The TX starts with this model, until the handset names one
+void
+TxConfig::RememberModelId()
+{
+    if (m_lastModelId != m_modelId)
+    {
+        m_lastModelId = m_modelId;
+        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+    }
 }
 
 void TxConfig::SetUID(uint8_t uid[UID_LEN])

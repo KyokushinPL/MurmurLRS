@@ -974,6 +974,8 @@ static void UARTconnected()
 #if defined(MURMUR_ENCRYPT)
   rxAnswered = false;
   NoAnswerSince_Ms = rfModeLastChangedMS;
+  // An RX that loses the restarted TX finds it sooner with more SYNCs. The first telemetry ends this
+  syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
   // Not if only the handset was away and the RX missed the last rate change: then it isn't here
   if (tlmSinceRateChange || !MurmurKeyIsShared())
     rxMayBeDeaf = true;
@@ -1081,6 +1083,7 @@ void ModelUpdateReq()
   {
 #if defined(MURMUR_ENCRYPT)
     LoadOldRate();
+    config.RememberModelId();
 #endif
     // The new model can have another packet rate. Without a link a long announcement only delays the start
     syncSpamCounter = connectionState == connected ? SyncSpamAmountBeforeChange() : syncSpamAmount;
@@ -1232,8 +1235,11 @@ static void UpdateConnectDisconnectStatus()
 #if defined(MURMUR_ENCRYPT)
   // Extra slots don't make the time shorter: some are free for other RXs, and the RX may not know yet that it has them
   const uint32_t tlmDenom = std::max(ExpressLRS_currTlmDenom, usualTlmDenom);
+  // If the handset's message got lost, no other one comes. The TX has started with the last model anyway
+  constexpr uint32_t waitForModelId = 1000;
 #else
   const uint32_t tlmDenom = ExpressLRS_currTlmDenom;
+  const uint32_t waitForModelId = ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs;
 #endif
   // Must be at least 512ms and +2 to account for any rounding down and partial millis()
   const uint32_t msConnectionLostTimeout = std::max((uint32_t)512U,
@@ -1255,9 +1261,9 @@ static void UpdateConnectDisconnectStatus()
       uartInputBuffer.flush();
     }
   }
-  // If past RX_LOSS_CNT, or in awaitingModelId state for longer than DisconnectTimeoutMs, go to disconnected
+  // If past RX_LOSS_CNT, or in awaitingModelId state for longer than waitForModelId, go to disconnected
   else if (connectionState == connected ||
-    (connectionState == awaitingModelId && (now - rfModeLastChangedMS) > ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs))
+    (connectionState == awaitingModelId && (now - rfModeLastChangedMS) > waitForModelId))
   {
     setConnectionState(disconnected);
     RxDisconnected_Ms = now;
@@ -1905,6 +1911,9 @@ void setup()
 
     config.Load(); // Load the stored values from eeprom
 #if defined(MURMUR_ENCRYPT)
+    // The handset sends the model number only once after a start of the TX. If that gets lost, go on with the last one
+    crsfTransmitter.modelId = config.GetLastModelId();
+    config.SetModelId(crsfTransmitter.modelId);
     LoadOldRate();
 #endif
 

@@ -148,6 +148,8 @@ public:
     // Getters
     uint8_t GetRate() const { return m_model->rate; }
     old_rate_t GetOldRate() const;
+    uint8_t GetModelId() const { return m_modelId; }
+    uint8_t GetLastModelId() const { return m_lastModelId; }
     uint8_t GetTlm() const { return m_model->tlm; }
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
@@ -205,6 +207,7 @@ public:
 
     // State setters
     bool SetModelId(uint8_t modelId);
+    void RememberModelId();
 
 private:
 
@@ -212,6 +215,7 @@ private:
     uint32_t     m_modified;
     model_config_t *m_model;
     uint8_t     m_modelId;
+    uint8_t     m_lastModelId = 0; // the saved one. Always 0 without an ESP32
     old_rate_t  m_oldRate = {}; // one for all models: an RX that was switched on again looks for the TX by itself
 #if defined(PLATFORM_ESP32)
     nvs_handle  handle;
