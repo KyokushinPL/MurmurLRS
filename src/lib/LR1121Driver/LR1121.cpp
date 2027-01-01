@@ -70,7 +70,17 @@ void LR1121Driver::End()
 
 bool LR1121Driver::CheckVersion(const SX12XX_Radio_Number_t radioNumber)
 {
+#if defined(MURMUR_ENCRYPT)
+    if (!hal.WaitOnBusy(radioNumber)) return false; // it hangs, and the upgrade would wait for it forever
+#endif
     firmware_version_t version = GetFirmwareVersion(radioNumber);
+#if defined(MURMUR_ENCRYPT)
+    // The upgrade takes seconds, so one bad transfer after a power dip in flight must not start it
+    for (int i = 0; i < 2 && (version.type != LR1121_FIRMWARE_TYPE || version.version != LR11XX_FIRMWARE_VERSION); i++)
+    {
+        version = GetFirmwareVersion(radioNumber);
+    }
+#endif
     if (!LittleFS.exists("/lr1121.txt") && (version.type != LR1121_FIRMWARE_TYPE || version.version != LR11XX_FIRMWARE_VERSION))
     {
         DBGLN("Upgrading radio #%d", radioNumber);

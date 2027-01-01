@@ -2024,12 +2024,14 @@ void setup()
     #if defined(RADIO_SX127X)
     //Radio.currSyncWord = UID[3];
     #endif
-    bool init_success;
+    bool init_success = false;
     #if defined(USE_BLE_JOYSTICK)
     init_success = true; // No radio is attached with a joystick only module.  So we are going to fake success so that crsf, hwTimer etc are initiated below.
     #else
     if (GPIO_PIN_SCK != UNDEF_PIN)
     {
+      for (uint8_t i = 0; i < radioBeginTries && !init_success; i++)
+      {
 #if defined(RADIO_SX127X)
         //Radio.currSyncWord = UID[3];
         init_success = Radio.Begin();
@@ -2040,6 +2042,7 @@ void setup()
 #elif defined(RADIO_LR2021)
         init_success = Radio.Begin(FHSSconfig->freq_center, FHSSconfigDualBand->freq_center);
 #endif
+      }
     }
     else
     {

@@ -308,6 +308,14 @@ extern LR1121Driver Radio;
 extern LR2021Driver Radio;
 
 #endif
+
+// How often to try to start the radio. After a power dip in flight a radio chip can need longer than the processor, and
+// nobody could restart an end that has given up
+#if defined(MURMUR_ENCRYPT)
+constexpr uint8_t radioBeginTries = 10;
+#else
+constexpr uint8_t radioBeginTries = 1;
+#endif
 #endif // UNIT_TEST
 
 expresslrs_mod_settings_s *get_elrs_airRateConfig(uint8_t index);
