@@ -1475,6 +1475,29 @@ void test_diagnostics_preserve_authentication_and_replay_results()
 }
 #endif
 
+// If the TX restarts and its slot count is the same by chance, its handshake must not be taken on the channels where the
+// old and the new hop sequence meet
+void test_handshake_packet_needs_the_same_place_in_the_hop_sequence()
+{
+    uint8_t volatile hop = 5;
+    OtaHopIndex = &hop;
+    for (uint8_t size : {(uint8_t)OTA4_PACKET_SIZE, (uint8_t)OTA8_PACKET_SIZE})
+    {
+        hop = 5;
+        OtaUpdateSerializers(smWideOr8ch, size);
+        OTA_Packet_s sent = {};
+        sent.std.type = PACKET_TYPE_SESSION;
+        OtaGeneratePacketCrc(&sent);
+        for (unsigned place = 0; place < 256; ++place)
+        {
+            hop = place;
+            OTA_Packet_s packet = sent;
+            TEST_ASSERT_EQUAL(place == 5, OtaValidatePacketCrc(&packet));
+        }
+    }
+    OtaHopIndex = nullptr;
+}
+
 int main()
 {
     UNITY_BEGIN();
@@ -1523,6 +1546,7 @@ int main()
     RUN_TEST(test_acquisition_revisits_epochs_after_nonce_phase_recovers);
     RUN_TEST(test_learned_nonce_offset_remains_fast_across_wrap);
     RUN_TEST(test_disconnect_resets_preserve_cooperative_search_progress);
+    RUN_TEST(test_handshake_packet_needs_the_same_place_in_the_hop_sequence);
 #if defined(MURMUR_LINK_DIAGNOSTICS)
     RUN_TEST(test_diagnostics_preserve_authentication_and_replay_results);
 #endif

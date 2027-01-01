@@ -2556,6 +2556,7 @@ void setup()
 #else
         const uint64_t chip = ESP.getEfuseMac();
 #endif
+        OtaHopIndex = &FHSSptr;
         MurmurInit(false, MurmurRandom, nullptr, MurmurReceiverId(&chip, sizeof(chip)));
         { uint8_t ek[16]; MurmurGetEncKey(ek); FHSSrandomiseFHSSsequenceSecure(ek); }
         DBGLN("MurmurLRS: encryption + FHSSv2 active (RX)");

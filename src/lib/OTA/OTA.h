@@ -173,6 +173,9 @@ extern bool isArmed;
 extern bool OtaIsFullRes;
 extern uint8_t OtaNumChannels;
 extern volatile uint8_t OtaNonce;
+#if defined(MURMUR_ENCRYPT)
+extern uint8_t volatile const *OtaHopIndex; // the place in the hop sequence, for the check of handshake packets
+#endif
 extern uint16_t OtaCrcInitializer;
 extern OtaSwitchMode_e OtaSwitchModeCurrent;
 

@@ -1273,9 +1273,27 @@ bool ICACHE_RAM_ATTR OtaIsChannelDataComplete(uint32_t const *channelData)
 }
 #endif
 
+#if defined(MURMUR_ENCRYPT)
+uint8_t volatile const *OtaHopIndex;
+#endif
+
+static inline uint16_t ICACHE_RAM_ATTR NonceValidator(OTA_Packet_s const * const otaPktPtr)
+{
+    if (otaPktPtr->std.type == PACKET_TYPE_SYNC)
+        return 0;
+#if defined(MURMUR_ENCRYPT)
+    // The place in the hop sequence as well. If the TX restarts and its slot count is the same by chance, the RX hears
+    // it only on the few channels where both sequences meet. Handshake packets from there must not keep the RX waiting.
+    const uint8_t hop = OtaHopIndex ? *OtaHopIndex : 0;
+    return OtaNonce ^ ((uint16_t)hop << 6); // the CRC of short packets has 14 bits
+#else
+    return OtaNonce;
+#endif
+}
+
 bool ICACHE_RAM_ATTR ValidatePacketCrcFull(OTA_Packet_s * const otaPktPtr)
 {
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaNonce;
+    uint16_t const nonceValidator = NonceValidator(otaPktPtr);
     uint16_t const calculatedCRC =
         ota_crc.calc((uint8_t*)otaPktPtr, OTA8_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
     return otaPktPtr->full.crc == calculatedCRC;
@@ -1288,7 +1306,7 @@ bool ICACHE_RAM_ATTR ValidatePacketCrcStd(OTA_Packet_s * const otaPktPtr)
     // Zero the crcHigh bits, as the CRC is calculated before it is ORed in
     otaPktPtr->std.crcHigh = 0;
 
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaNonce;
+    uint16_t const nonceValidator = NonceValidator(otaPktPtr);
     uint16_t const calculatedCRC =
         ota_crc.calc((uint8_t*)otaPktPtr, OTA4_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
 
@@ -1297,13 +1315,13 @@ bool ICACHE_RAM_ATTR ValidatePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 
 void ICACHE_RAM_ATTR GeneratePacketCrcFull(OTA_Packet_s * const otaPktPtr)
 {
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaNonce;
+    uint16_t const nonceValidator = NonceValidator(otaPktPtr);
     otaPktPtr->full.crc = ota_crc.calc((uint8_t*)otaPktPtr, OTA8_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
 }
 
 void ICACHE_RAM_ATTR GeneratePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 {
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaNonce;
+    uint16_t const nonceValidator = NonceValidator(otaPktPtr);
     uint16_t crc = ota_crc.calc((uint8_t*)otaPktPtr, OTA4_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
     otaPktPtr->std.crcHigh = (crc >> 8);
     otaPktPtr->std.crcLow  = crc;

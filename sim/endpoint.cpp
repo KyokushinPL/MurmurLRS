@@ -802,6 +802,9 @@ void boot(uint32_t t)
     lq_reset();
 #endif
 #if defined(MURMUR_ENCRYPT)
+#if defined(SIM_HOP_IN_CHECK)
+    OtaHopIndex = &fhss_index;
+#endif
 #if defined(SIM_RX_ID)
     // The seed stands in for the chip's address
     MurmurInit(cfg.is_tx, rng, nullptr, MurmurReceiverId(&cfg.seed, sizeof(cfg.seed)));

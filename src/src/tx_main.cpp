@@ -1990,6 +1990,7 @@ void setup()
     setupBindingFromConfig();
 #if defined(MURMUR_ENCRYPT)
     extern void MurmurGetEncKey(uint8_t out[16]);
+    OtaHopIndex = &FHSSptr;
     MurmurInit(true);
     { uint8_t ek[16]; MurmurGetEncKey(ek); FHSSrandomiseFHSSsequenceSecure(ek); }
     DBGLN("MurmurLRS: encryption + FHSSv2 active (TX)");
