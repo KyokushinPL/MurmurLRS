@@ -211,7 +211,7 @@ It uses Ascon-128 for RC and data packets, and HMAC-SHA-256 for handshake messag
 Yes, for completed sessions. Each session's keys come from an ephemeral X25519 key exchange authenticated with the binding-phrase key, and both ends erase the ephemeral secrets once the session starts. A binding phrase learned later does not decrypt recorded traffic. The [session protocol](src/lib/MurmurSession/README.md#forward-secrecy) lists the limits.
 
 **How do I install or update MurmurLRS?**
-Point the Local tab of the ELRS Configurator at `src/`. Set `MURMUR_BINDING_PHRASE` to the same strong random phrase on TX and RX, then flash both ends. For a matching pair, use [tools/build_pair.py](tools/build_pair.py). Changing the phrase in the device Wi-Fi UI does not replace the compiled encryption key. Rebuild both ends to change the key.
+Point the Local tab of the ELRS Configurator at `src/`. Set `MURMUR_BINDING_PHRASE` to the same strong random phrase on TX and RX, then flash both ends. For a matching pair, use [tools/build_pair.py](tools/build_pair.py). Changing the phrase in the device Wi-Fi UI does not replace the compiled encryption key. Rebuild both ends to change the key. Encrypted builds have no Bind button and no binding mode, because the phrase is compiled in.
 
 **Has MurmurLRS been audited?**
 No formal third-party audit is claimed. The crypto is a small C implementation in [`src/lib/MurmurEncrypt/`](src/lib/MurmurEncrypt/) with tests. The known limits are listed above. Independent review and over-the-air testing are welcome.

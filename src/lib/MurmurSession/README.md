@@ -421,8 +421,8 @@ Limits:
 - In a team race, the sticks change over at once and telemetry after six to eight seconds.
 - With more than one RX, one slot in 16 is for telemetry instead of one in 64 or 128. In the first
   thirty seconds after a start of both ends it is one in eight.
-- After a restart of the TX, a packet rate that is picked before all RXs are connected again leaves
-  the others at the old rate. They come back when the old rate is picked again.
+- A change of the packet rate ends when the first RX answers on the new one. An RX that has missed the change stays
+  at the old rate. It comes back when the old rate is picked again.
 - With more than one RX and 30% packet loss, an RX can take 40 s to get its keys at 25 Hz.
 - Someone who can read the memory of one running RX can read all stick packets since the TX was
   switched on.
