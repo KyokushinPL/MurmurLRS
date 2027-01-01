@@ -1394,6 +1394,12 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
 
     OTA_Packet_s * const otaPktPtr = (OTA_Packet_s * const)Radio.RXdataBuffer;
     OTA_Packet_s * const otaPktPtrSecond = (OTA_Packet_s * const)Radio.RXdataBufferSecond;
+#if defined(MURMUR_ENCRYPT)
+    // Validation decrypts in place, so keep the packet as it came in, to recognise the second radio's copy
+    const size_t pktSize = OtaIsFullRes ? OTA8_PACKET_SIZE : OTA4_PACKET_SIZE;
+    WORD_ALIGNED_ATTR uint8_t wire[OTA8_PACKET_SIZE];
+    memcpy(wire, otaPktPtr, pktSize);
+#endif
 
     if (!OtaValidatePacketCrc(otaPktPtr))
     {
@@ -1431,6 +1437,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     Radio.CheckForSecondPacket();
     if (Radio.hasSecondRadioGotData)
     {
+#if defined(MURMUR_ENCRYPT)
+        // Its counter is used already, so the copy fails the replay check. But without it the RX couldn't tell which
+        // antenna is better, and telemetry would go out through either
+        if (memcmp(otaPktPtrSecond, wire, pktSize) != 0)
+#endif
         if (!OtaValidatePacketCrc(otaPktPtrSecond))
         {
             Radio.hasSecondRadioGotData = false;
