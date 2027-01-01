@@ -20,6 +20,7 @@
 #include <cstdint>
 #include "SX12xxDriverCommon.h"
 #endif // UNIT_TEST
+#include "RateTurns.h"
 
 typedef enum : uint8_t
 {
@@ -321,6 +322,9 @@ constexpr uint8_t radioBeginTries = 1;
 expresslrs_mod_settings_s *get_elrs_airRateConfig(uint8_t index);
 expresslrs_rf_pref_params_s *get_elrs_RFperfParams(uint8_t index);
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval);
+#if defined(MURMUR_ENCRYPT)
+RateTurns::Rate get_elrs_rateForTurns(uint8_t index);
+#endif
 
 uint8_t TLMratioEnumToValue(expresslrs_tlm_ratio_e const enumval);
 uint8_t TLMBurstMaxForRateRatio(uint16_t const rateHz, uint8_t const ratioDiv);

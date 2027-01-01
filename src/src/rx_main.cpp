@@ -910,6 +910,7 @@ static uint8_t murmurLockedRate, murmurAltRate; // rate we connected on, other r
 static bool murmurAltIsOld; // the other rate is the one we came from, not one a SYNC moved us to
 static uint8_t murmurSeenRate; // rate the locked-rate fallback last saw
 static uint32_t murmurAltSince; // when the locked receiver last changed rate
+static bool murmurCameWithTx; // to this rate, because the TX has announced it
 // Wait at least this long for a SYNC on either rate. With few hop channels or at 1000Hz, 4 hop
 // cycles can be over before the TX has announced a change and saved it. The TX then sends one
 // SYNC, and if that is lost, the next one can take almost 2 s.
@@ -2006,19 +2007,20 @@ static void cycleRfMode(unsigned long now)
     }
 
     // A locked receiver keeps the rate it connected on, but a SYNC can move it. If
-    // nothing answers there, alternate with the locked rate, so the receiver always
-    // returns to the rate it connected on. After a change, alternate with the old rate
-    // for a while, but stay there only for as long as it takes to hear one SYNC.
+    // nothing answers there, both ends look on the two rates in turns, see RateTurns, so the
+    // receiver always returns to the rate it connected on. After a change, alternate with the old
+    // rate for a while, but stay there only for as long as it takes to hear one SYNC.
     if (LockRFmode && connectionState == disconnected)
     {
         const uint8_t rate = ExpressLRS_currAirRate_Modparams->index;
-        // After a change, the TX sends one SYNC per hop cycle. If one and a half cycles on a rate that it
-        // has only announced so far bring none, it has probably gone back.
-        const uint32_t noAnswer = cycleInterval * 3 / 2;
-        const bool isOldRate = murmurSavedAhead ? rate == murmurLockedRate : murmurAltIsOld && rate == murmurAltRate;
-        const uint32_t wait = isOldRate
-            ? cycleInterval + ExpressLRS_currAirRate_RFperfParams->SyncPktIntervalDisconnected
-            : std::max(murmurSavedAhead ? noAnswer : 4 * cycleInterval, murmurMinRateWait);
+        const uint8_t otherRate = rate == murmurLockedRate ? murmurAltRate : murmurLockedRate;
+        uint32_t wait;
+        if (!murmurAltIsOld)
+            wait = RateTurns::rxLook(get_elrs_rateForTurns(rate), get_elrs_rateForTurns(otherRate), murmurCameWithTx);
+        else if (rate == murmurAltRate)
+            wait = cycleInterval + ExpressLRS_currAirRate_RFperfParams->SyncPktIntervalDisconnected;
+        else
+            wait = std::max(4 * cycleInterval, murmurMinRateWait);
         const uint32_t waited = now - murmurAltSince;
         // Its own timer, restarted on every rate change: tentative connections and
         // aborted syncs restart RFmodeLastCycled, so that one could never run out.
@@ -2030,6 +2032,7 @@ static void cycleRfMode(unsigned long now)
             {
                 murmurAltRate = rate;
                 murmurAltIsOld = false;
+                murmurCameWithTx = true;
             }
             return;
         }
@@ -2037,20 +2040,20 @@ static void cycleRfMode(unsigned long now)
         // next takes a whole hop cycle, so from now on save on the new link again.
         if (murmurSavedAhead && waited > 300)
             murmurSavedTooLate = true;
-        if (murmurSavedAhead && waited > std::max(noAnswer, (uint32_t)1000))
+        if (murmurSavedAhead && waited > wait)
         {
             // The TX does not answer on the new rate. Next time, start on the one that worked.
-            // A TX that has just arrived sends SYNC once per cycle, this is halfway between two of them.
             config.SetRateInitialIdx(murmurLockedRate);
             if (!murmurSavedAhead) // it did just now, in the radio's interrupt
                 config.SetRateInitialIdx(ExpressLRS_nextAirRateIndex);
             else if (config.IsModified())
-                return; // save it first: the time on the other rate is only just enough for one SYNC
+                return; // save it first: the TX sends a SYNC as soon as it is on the other rate, and then none for a while
         }
         if (murmurAltRate != murmurLockedRate && waited > wait)
         {
-            murmurSeenRate = rate == murmurLockedRate ? murmurAltRate : murmurLockedRate;
+            murmurSeenRate = otherRate;
             murmurAltSince = now;
+            murmurCameWithTx = false;
             LastSyncPacket = now;
             SetRFLinkRate(murmurSeenRate, false);
             LQCalc.reset100();

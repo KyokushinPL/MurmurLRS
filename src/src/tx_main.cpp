@@ -77,10 +77,16 @@ static volatile uint32_t NoAnswerSince_Ms = 0; // the last answer, or if there i
 static old_rate_t oldRate = {}; // valid until the RX has answered on the picked rate, see CheckOldRate()
 static volatile bool onOldRate = false; // the TX is there, or goes there next
 static bool wentBack = false; // the pilot has gone back. So an RX that has missed the changes isn't there, but on the picked rate
-static uint8_t oldRateLooks = 0; // how often the TX has gone back to where that RX is, 0 if it hasn't left yet
+static bool leftOldRate = false; // the TX has been on the picked one and is back, so the RX can be on either of them
+static uint32_t cameEarly_Ms = 0; // the TX has come to this rate so much before its turn, see RateTurns::txLook()
+static uint8_t rateLooks = 0; // how often it has changed between the two since the pick, UINT8_MAX if it has started since then
+static volatile bool callsRx = false; // some hops go to the sync channel, see CallRx()
+static volatile uint8_t hopsToCall = 0;
+static volatile bool onCallHop = false; // the TX is on the sync channel, although the hop sequence says another one
 #else
 #define syncSpamAmountAfterRateChange 10
 static constexpr bool tlmSinceRateChange = true;
+static constexpr bool onCallHop = false;
 #endif
 volatile uint8_t syncSpamCounter = 0;
 volatile uint8_t syncSpamCounterAfterRateChange = 0;
@@ -518,7 +524,8 @@ void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
   const uint8_t Index = (syncSpamCounter) ? WantedRate() : ExpressLRS_currAirRate_Modparams->index;
   const uint8_t SwitchEncMode = WantedSwitchMode();
 
-  if (syncSpamCounter)
+  // An RX that still has a link doesn't hear the SYNCs of a call hop, so it gets all the others
+  if (syncSpamCounter && !onCallHop)
     --syncSpamCounter;
 
   if (syncSpamCounterAfterRateChange && Index == ExpressLRS_currAirRate_Modparams->index)
@@ -650,6 +657,8 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   MurmurResetCounter();
   tlmSinceRateChange = false;
   rxAnswered = false;
+  callsRx = false;
+  onCallHop = false;
   NoAnswerSince_Ms = millis();
 #else
   OtaNonce = 0;
@@ -749,10 +758,14 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // At 1:2 slot 2 is telemetry, so use slot 3 instead. The RX goes by 1:2 after every handshake, until it
   // hears the next SYNC, so in slot 2 it would miss half of the SYNCs that tell it the ratio or a new rate.
   constexpr uint8_t secondSpamSlot = 3;
+  // The RX looks for us on two rates and can hear a SYNC only on the sync channel, so until it answers send nothing else there
+  const bool onlySync = oldRate.valid && !tlmSinceRateChange;
 #else
   constexpr uint8_t secondSpamSlot = 2;
+  constexpr bool onlySync = false;
 #endif
-  if ((syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) && (NonceFHSSresult == 1 || NonceFHSSresult == secondSpamSlot))
+  const bool isSpamSlot = NonceFHSSresult == 1 || NonceFHSSresult == secondSpamSlot;
+  if (onCallHop || (syncSpamCounter && isSpamSlot) || (syncSpamCounterAfterRateChange && (isSpamSlot || onlySync) && FHSSonSyncChannel()))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
@@ -1059,12 +1072,6 @@ static void ChangeRadioParams()
 }
 
 #if defined(MURMUR_ENCRYPT)
-// Long enough for an RX on a weak link to hear a SYNC and to answer
-static uint32_t LookTime()
-{
-  return std::max<uint32_t>(1000, 64 * ExpressLRS_currAirRate_Modparams->interval / 1000);
-}
-
 /***
  * @brief For dynamic power, without a link: true for the set power, false for the lowest
  *
@@ -1075,7 +1082,7 @@ static uint32_t LookTime()
  */
 bool LookWithSetPower(uint32_t now)
 {
-  const uint32_t lookTime = LookTime();
+  const uint32_t lookTime = RateTurns::look(ExpressLRS_currAirRate_Modparams->interval);
   const uint32_t noAnswerSince = NoAnswerSince_Ms, lastTelemetry = LastTLMpacketRecv_Ms; // the interrupt can change them
   return isArmed || (lastTelemetry && (int32_t)(now - lastTelemetry) < 300000) ||
     (rxAnswered && (int32_t)(now - noAnswerSince) < (int32_t)lookTime) || now / lookTime % 3 != 0;
@@ -1090,8 +1097,9 @@ static void LoadOldRate()
   oldRate = config.GetOldRate();
   oldRate.valid = oldRate.valid && oldRate.rate < RATE_MAX && oldRate.rate != config.GetRate();
   onOldRate = oldRate.valid;
-  oldRateLooks = 1; // the RX can already be on the picked one
+  leftOldRate = true; // the RX can already be on the picked one
   wentBack = false;
+  rateLooks = UINT8_MAX;
 }
 #endif
 
@@ -1290,6 +1298,13 @@ void ICACHE_RAM_ATTR TXdoneISR()
     // If the next packet should be on the next FHSS frequency, do the hop
     if (!InBindingMode && modResult == 0)
     {
+#if defined(MURMUR_ENCRYPT)
+      const uint8_t place = FHSSptr + 1;
+      hopsToCall = hopsToCall ? hopsToCall - 1 : RateTurns::hopsPerCall - 1;
+      onCallHop = callsRx && hopsToCall == 0;
+      if (onCallHop)
+        FHSSsetCurrIndex(FHSSgetSequenceCount() - 1); // the sequence starts on the sync channel
+#endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
       if (inGeminiMode() || FHSSuseDualBand)
@@ -1311,6 +1326,10 @@ void ICACHE_RAM_ATTR TXdoneISR()
       {
         Radio.SetFrequencyReg(FHSSgetNextFreq(), SX12XX_Radio_All, doRx);
       }
+#if defined(MURMUR_ENCRYPT)
+      if (onCallHop)
+        FHSSsetCurrIndex(place);
+#endif
     }
     else if (doRx)
     {
@@ -1378,27 +1397,13 @@ void clearOTAQueue()
     otaConnector.resetOutputQueue();
 }
 
-/***
- * @brief How many SYNCs announce a config change. An RX that misses them all after a rate change
- * stays on the old rate, so send up to 10 for that, or at fast rates as many as fit in 90ms: the RX
- * also saves the new rate in that time. One that hears the first has no RC until the TX follows,
- * and tries the old rate again after about 4 hop cycles at the new one. So send more than
- * syncSpamAmount only if the last goes out within 120ms and one hop cycle of the first.
- */
+// How many SYNCs announce a config change
 static uint8_t SyncSpamAmountBeforeChange()
 {
 #if defined(MURMUR_ENCRYPT)
   const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
   if (current && WantedRate() != current->index)
-  {
-    const auto *next = get_elrs_airRateConfig(WantedRate());
-    const bool secondBand = FHSSusableChannelsDual && RadioBandMod::isB2G4(next->radio_type);
-    const uint32_t channels = secondBand ? FHSSusableChannelsDual : FHSSusableChannels;
-    const uint32_t hopCycle = channels * next->FHSShopInterval * next->interval;
-    const uint32_t syncInterval = 2 * current->interval; // slots 1 and 3 of a hop, or 1 if it has only two
-    const uint32_t afterFirst = std::min<uint32_t>(120000, hopCycle) / syncInterval;
-    return constrain(1 + afterFirst, syncSpamAmount, std::max<uint32_t>(10, 1 + 90000 / syncInterval));
-  }
+    return RateTurns::announcements(get_elrs_rateForTurns(current->index), get_elrs_rateForTurns(WantedRate()));
 #endif
   return syncSpamAmount;
 }
@@ -1413,6 +1418,16 @@ void SetSyncSpam()
   }
 }
 
+#if defined(MURMUR_ENCRYPT)
+// How long the TX looks for the RX on the current one of the two rates, in ms
+static uint32_t TurnTime()
+{
+  const uint8_t current = ExpressLRS_currAirRate_Modparams->index;
+  const uint8_t other = current == oldRate.rate ? config.GetRate() : oldRate.rate;
+  return RateTurns::txLook(get_elrs_rateForTurns(current), get_elrs_rateForTurns(other), cameEarly_Ms, rateLooks);
+}
+#endif
+
 /***
  * @brief The packet rate will be saved and then changed. Remember the old one, see CheckOldRate()
  */
@@ -1423,7 +1438,10 @@ void PacketRateWillChange(uint8_t newRate)
     return;
 
   syncSpamCounter = 0; // announce nothing until this is done
-  const bool neverLeft = onOldRate && oldRateLooks == 0;
+  const old_rate_t left = oldRate;
+  const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
+  const uint32_t lookTime = left.valid && !tlmSinceRateChange && current ? TurnTime() : 0; // 0: it isn't looking for the RX
+  const bool neverLeft = onOldRate && !leftOldRate;
   onOldRate = false;
   if (neverLeft && newRate == oldRate.rate)
   {
@@ -1437,12 +1455,11 @@ void PacketRateWillChange(uint8_t newRate)
   const bool goesBack = oldRate.valid && newRate == oldRate.rate;
   if (!oldRate.valid || goesBack || wentBack)
   {
-    const old_rate_t left = oldRate;
     oldRate.rate = config.GetRate();
     oldRate.switchMode = config.GetSwitchMode();
     oldRate.txAntenna = config.GetAntennaMode();
     oldRate.valid = true;
-    oldRateLooks = left.valid; // then the RX can be on either of them
+    leftOldRate = left.valid;
     if (goesBack) // so take the settings of that rate, too
     {
       config.SetSwitchMode(left.switchMode);
@@ -1453,9 +1470,22 @@ void PacketRateWillChange(uint8_t newRate)
   oldRate.announced = connectionState == connected;
   if (!oldRate.announced)
   {
-    const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
     onOldRate = !current || newRate != current->index;
     config.SetOldRate(oldRate);
+  }
+
+  const uint8_t next = onOldRate ? oldRate.rate : newRate;
+  if (!lookTime)
+  {
+    cameEarly_Ms = 0;
+    rateLooks = 0;
+  }
+  else if (next != current->index)
+  {
+    // The TX goes before its turn is over. If it goes back, it waits there for the RX
+    const uint32_t noAnswerSince = NoAnswerSince_Ms; // read it before millis(), the interrupt can change it
+    const uint32_t looked = millis() - noAnswerSince;
+    cameEarly_Ms = next == left.rate && looked < lookTime ? lookTime - looked : 0;
   }
 #endif
 }
@@ -1468,9 +1498,8 @@ void PacketRateWillChange(uint8_t newRate)
  * where the RX is and announces it when telemetry comes. Only if the RX has no key either, because the TX has
  * restarted, the TX looks on both rates in turns. That costs no control, as the RX gets no channels without it.
  *
- * It also looks on both when no telemetry comes after a change. But then the RX may be there and have control,
- * only the TX doesn't hear it. It hears the TX go and comes along, so the TX stays longer each time it is back
- * where an RX that has missed the change is as well: on the old rate, or if the pilot has gone back, on the picked one.
+ * It also looks on both when no telemetry comes after a change, and the RX does the same, see RateTurns. If the RX has
+ * control and only the TX doesn't hear it, it hears the TX go and comes along.
  *
  * If the RX was connected when the change was announced, and then is found on the old rate, the new one
  * doesn't work here. Then the old rate is the saved one again, or control would be lost over and over.
@@ -1502,28 +1531,47 @@ static void CheckOldRate()
 
   if (!isHere)
   {
-    uint32_t lookTime = LookTime();
-    if (onOldRate != wentBack && MurmurKeyIsShared())
-    {
-      if (oldRateLooks == 0)
-        return;
-      lookTime <<= std::min(oldRateLooks - 1, 3);
-    }
+    if (onOldRate && !leftOldRate && MurmurKeyIsShared())
+      return;
+    uint32_t lookTime = TurnTime();
+    if (rxAnswered) // it may be in the middle of a key exchange
+      lookTime = std::max<uint32_t>(lookTime, 3000);
     const uint32_t noAnswerSince = NoAnswerSince_Ms; // read it before millis(), the interrupt can change it
     if (millis() - noAnswerSince <= lookTime)
       return;
   }
 
+  cameEarly_Ms = 0;
+  if (isHere)
+    rateLooks = 0;
+  else if (rateLooks < UINT8_MAX)
+    ++rateLooks;
+  hopsToCall = 1; // an RX that waits on the sync channel hears the first SYNCs of the announcement
   // Every move is announced, so that an RX that has just heard the TX comes along
   oldRate.announced = oldRate.announced || isHere;
   config.SetOldRate(oldRate);
   onOldRate = !onOldRate;
-  if (onOldRate != wentBack && oldRateLooks < UINT8_MAX)
-    ++oldRateLooks;
+  leftOldRate = leftOldRate || onOldRate;
   // CheckConfigChangePending() goes to WantedRate() after the sync spam, also if there is nothing to save
   syncSpamCounter = SyncSpamAmountBeforeChange();
   syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
   ModelUpdatePending = true;
+#endif
+}
+
+/***
+ * @brief While the TX looks for the RX on two rates, some hops go to the sync channel and have nothing but SYNC
+ *
+ * The RX waits there, and the hop sequence comes by only once in up to 3 s. That is longer than the TX stays on a rate, so
+ * the two could miss each other many times. The sync channel is the same for all pilots, so after a minute the calls end.
+ */
+static void CallRx()
+{
+#if defined(MURMUR_ENCRYPT)
+  const uint32_t noAnswerSince = NoAnswerSince_Ms, lastTelemetry = LastTLMpacketRecv_Ms; // the interrupt can change them
+  const uint32_t now = millis();
+  callsRx = oldRate.valid && !tlmSinceRateChange && !rxAnswered && (int32_t)(now - lastTelemetry) < 60000 &&
+    (int32_t)(now - noAnswerSince) > (int32_t)(RateTurns::slotsBeforeCalls * ExpressLRS_currAirRate_Modparams->interval / 1000U);
 #endif
 }
 
@@ -2133,6 +2181,7 @@ void loop()
   CheckRadioHangs();
   CheckReadyToSend();
   CheckOldRate();
+  CallRx();
   CheckConfigChangePending();
   DynamicPower_Update(now);
   VtxPitmodeSwitchUpdate();

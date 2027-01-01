@@ -1,4 +1,5 @@
 #include "common.h"
+#include "FHSS.h"
 #include "OTA.h"
 
 #if defined(RADIO_SX127X)
@@ -180,6 +181,17 @@ expresslrs_rf_pref_params_s *get_elrs_RFperfParams(uint8_t index)
     }
     return &ExpressLRS_AirRateRFperf[index];
 }
+
+#if defined(MURMUR_ENCRYPT)
+RateTurns::Rate get_elrs_rateForTurns(uint8_t index)
+{
+    const expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
+    const bool secondBand = FHSSusableChannelsDual && RadioBandMod::isB2G4(ModParams->radio_type);
+    const uint32_t channels = secondBand ? FHSSusableChannelsDual : FHSSusableChannels;
+    const uint32_t interval = ModParams->interval;
+    return {interval, channels * ModParams->FHSShopInterval * interval, get_elrs_RFperfParams(index)->DisconnectTimeoutMs};
+}
+#endif
 
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
 {
