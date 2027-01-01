@@ -637,43 +637,19 @@ static void updateFolderName_VtxAdmin()
   }
 }
 
-// The packet rate for the menus: a new one shows up at once, also while it isn't saved
-uint8_t TXModuleEndpoint::GetPacketRateIdx() const
-{
-  const uint8_t waiting = waitingRate;
-  return waiting != UINT8_MAX ? waiting : config.GetRate();
-}
-
-// For CheckWaitingRate(), UINT8_MAX for none
-void TXModuleEndpoint::SetWaitingRate(uint8_t idx)
-{
-  if (waitingRate != idx)
-  {
-    waitingRate = idx;
-    devicesTriggerEvent(EVENT_CONFIG_MODEL_CHANGED); // for updateParameters()
-  }
-}
-
-// Only from the main loop, with SetSyncSpam() after it
-void TXModuleEndpoint::SavePacketRate(uint8_t idx)
-{
-  const auto modParams = get_elrs_airRateConfig(idx);
-  config.SetRate(idx);
-  config.SetSwitchMode(adjustSwitchModeForAirRate((OtaSwitchMode_e)config.GetSwitchMode(), modParams->PayloadLength));
-  // Force Gemini when using dual band modes.
-  if (RadioBandMod::isBDUAL(modParams->radio_type))
-    config.SetAntennaMode(TX_RADIO_MODE_GEMINI);
-}
-
 void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
 {
   if (idx >= RATE_MAX)
     return;
 
-  const bool isWaiting = waitingRate != UINT8_MAX;
   uint8_t actualRate = adjustPacketRateForBaud(idx);
   // No change, don't do anything
-  if (actualRate == ExpressLRS_currAirRate_Modparams->index && !isWaiting)
+#if defined(MURMUR_ENCRYPT)
+  // The TX can be on the old rate while it looks for the RX, see CheckOldRate()
+  if (actualRate == config.GetRate())
+#else
+  if (actualRate == ExpressLRS_currAirRate_Modparams->index)
+#endif
     return;
 
   const auto newModParams = get_elrs_airRateConfig(actualRate);
@@ -687,17 +663,17 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   if (forceChange || (newSwitchMode == OtaSwitchModeCurrent) || (isDisconnected && !isMavlinkMode))
   {
     setWarningFlag(LUA_FLAG_ERROR_BAUDRATE, actualRate != idx);
-    if (isWaiting || RxMayMissRateChange())
-    {
-      SetWaitingRate(idx); // CheckWaitingRate() does the rest. The last pick counts
-      return;
-    }
     // This must be deferred because this can be called from any thread.
     // Deferring it forces it to run in the main loop, which otherwise
     // would cause a race condition with the syncspam needing to get out
     // before the rate change
-    deferExecutionMillis(10, [this, actualRate]() {
-      SavePacketRate(actualRate);
+    deferExecutionMillis(10, [actualRate, newModParams]() {
+      PacketRateWillChange(actualRate);
+      config.SetRate(actualRate);
+      config.SetSwitchMode(adjustSwitchModeForAirRate((OtaSwitchMode_e)config.GetSwitchMode(), newModParams->PayloadLength));
+      // Force Gemini when using dual band modes.
+      if (RadioBandMod::isBDUAL(newModParams->radio_type))
+        config.SetAntennaMode(TX_RADIO_MODE_GEMINI);
       SetSyncSpam();
     });
     // No need to set OtaSerializers, the rate is changing so all of that will be reconfigured
@@ -718,7 +694,9 @@ void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
   if (isDisconnected && !isMavlinkMode)
   {
     config.SetSwitchMode(idx);
-    OtaUpdateSerializers((OtaSwitchMode_e)idx, ExpressLRS_currAirRate_Modparams->PayloadLength);
+    // Not on the old rate, see CheckOldRate(): it has its own switch mode
+    if (ExpressLRS_currAirRate_Modparams->index == config.GetRate())
+      OtaUpdateSerializers((OtaSwitchMode_e)idx, ExpressLRS_currAirRate_Modparams->PayloadLength);
   }
   else if (!isMavlinkMode) // No need to display warning as no switch change can be made while in Mavlink mode.
   {
@@ -1020,7 +998,7 @@ void TXModuleEndpoint::registerParameters()
 void TXModuleEndpoint::updateParameters()
 {
   bool isMavlinkMode = config.GetLinkMode() == TX_MAVLINK_MODE;
-  uint8_t currentRate = adjustPacketRateForBaud(GetPacketRateIdx());
+  uint8_t currentRate = adjustPacketRateForBaud(config.GetRate());
 #if defined(RADIO_LR1121) || defined(RADIO_LR2021)
   // calculate currentRfBand from current packet-rate
   currentRfBand = RadioBandMod::getBand(get_elrs_airRateConfig(currentRate)->radio_type);
@@ -1037,11 +1015,11 @@ void TXModuleEndpoint::updateParameters()
   setTextSelectionValue(&luaSwitch, config.GetSwitchMode());
   if (isMavlinkMode)
   {
-    luaSwitch.options = OtaIsFullRes ? switchmodeOpts8chMav : switchmodeOpts4chMav;
+    luaSwitch.options = SavedRateIsFullRes() ? switchmodeOpts8chMav : switchmodeOpts4chMav;
   }
   else
   {
-    luaSwitch.options = OtaIsFullRes ? switchmodeOpts8ch : switchmodeOpts4ch;
+    luaSwitch.options = SavedRateIsFullRes() ? switchmodeOpts8ch : switchmodeOpts4ch;
   }
 
   if (isDualRadio())

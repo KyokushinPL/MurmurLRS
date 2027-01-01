@@ -213,6 +213,10 @@ void TxConfig::Load()
         m_config.vtxPitmode = value;
     }
 
+    // Added without incrementing the version, as it is only there after a rate change that the RX hasn't answered yet
+    if (nvs_get_u32(handle, "oldrate", &value) == ESP_OK)
+        m_oldRate.raw = value;
+
     // fanthresh (v5)
     if (nvs_get_u8(handle, "fanthresh", &value8) == ESP_OK)
         m_config.powerFanThreshold = value8;
@@ -443,6 +447,8 @@ TxConfig::Commit()
         char model[10] = "model";
         itoa(m_modelId, model+5, 10);
         nvs_set_u32(handle, model, value);
+        // Doesn't write if it is the same
+        nvs_set_u32(handle, "oldrate", m_oldRate.raw);
     }
     if (m_modified & EVENT_CONFIG_VTX_CHANGED)
     {
@@ -499,6 +505,31 @@ TxConfig::SetRate(uint8_t rate)
     if (GetRate() != rate)
     {
         m_model->rate = rate;
+        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+    }
+}
+
+// Returns: not valid if there is none for the current model
+old_rate_t
+TxConfig::GetOldRate() const
+{
+    return m_oldRate.valid && m_oldRate.modelId == m_modelId ? m_oldRate : old_rate_t{};
+}
+
+void
+TxConfig::SetOldRate(old_rate_t oldRate)
+{
+    oldRate.modelId = m_modelId;
+    if (!oldRate.valid)
+    {
+        // Keep that of another model
+        if (!GetOldRate().valid)
+            return;
+        oldRate.raw = 0;
+    }
+    if (m_oldRate.raw != oldRate.raw)
+    {
+        m_oldRate = oldRate;
         m_modified |= EVENT_CONFIG_MODEL_CHANGED;
     }
 }

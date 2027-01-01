@@ -137,7 +137,7 @@ static int event()
     {
 #if defined(MURMUR_ENCRYPT)
         // Nothing is sent yet when the TX finds the RX on the old packet rate and takes it to a new one at once,
-        // see CheckWaitingRate(). Send it on the next connect then
+        // see CheckOldRate(). Send it on the next connect then
         if (VtxSendState == VTXSS_SENDING1)
         {
             VtxSendState = VTXSS_UNKNOWN;

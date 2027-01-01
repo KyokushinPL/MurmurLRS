@@ -17,7 +17,8 @@ void scheduleRebootTime(unsigned long inMs);
  ***/
 #if defined(TARGET_TX)
 void SetSyncSpam();
-bool RxMayMissRateChange();
+void PacketRateWillChange(uint8_t newRate);
+bool SavedRateIsFullRes();
 #endif
 
 /***

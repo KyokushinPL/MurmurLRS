@@ -1,7 +1,7 @@
 #include "display.h"
 #include "helpers.h"
 
-extern bool OtaIsFullRes;
+#include "rxtx_intf.h"
 
 const char *Display::message_string[] = {
     "ExpressLRS",
@@ -245,7 +245,7 @@ int Display::getValueCount(menu_item_t menu)
     case STATE_PACKET:
         return ARRAY_SIZE(rate_string);
     case STATE_SWITCH:
-        if (OtaIsFullRes)
+        if (SavedRateIsFullRes())
         {
             return ARRAY_SIZE(switch_mode_full);
         }
@@ -285,7 +285,7 @@ const char *Display::getValue(menu_item_t menu, uint8_t value_index)
     case STATE_PACKET:
         return rate_string[value_index];
     case STATE_SWITCH:
-        if (OtaIsFullRes)
+        if (SavedRateIsFullRes())
         {
             return switch_mode_full[value_index];
         }

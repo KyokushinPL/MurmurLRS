@@ -72,14 +72,15 @@ char backpackVersion[32] = "";
 #define syncSpamAmountAfterRateChange 40
 static volatile bool tlmSinceRateChange = false; // since SetRFLinkRate()
 static volatile bool rxMayBeDeaf = false; // from UARTconnected() until telemetry arrives
-static uint32_t UartConnected_Ms = 0;
 static volatile bool rxAnswered = false; // since SetRFLinkRate() or UARTconnected()
 static volatile uint32_t NoAnswerSince_Ms = 0; // the last answer, or if there is none, one of these two
-static volatile uint8_t triedRate = UINT8_MAX; // the TX is on this rate, but it isn't saved. See CheckWaitingRate()
+static old_rate_t oldRate = {}; // valid until the RX has answered on the picked rate, see CheckOldRate()
+static volatile bool onOldRate = false; // the TX is there, or goes there next
+static bool wentBack = false; // the pilot has gone back. So an RX that has missed the changes isn't there, but on the picked rate
+static uint8_t oldRateLooks = 0; // how often the TX has gone back to where that RX is, 0 if it hasn't left yet
 #else
 #define syncSpamAmountAfterRateChange 10
 static constexpr bool tlmSinceRateChange = true;
-static constexpr uint8_t triedRate = UINT8_MAX;
 #endif
 volatile uint8_t syncSpamCounter = 0;
 volatile uint8_t syncSpamCounterAfterRateChange = 0;
@@ -165,10 +166,13 @@ device_affinity_t ui_devices[] = {
 
 static bool diversityAntennaState = LOW;
 
-// Dual band rates need Gemini. SavePacketRate() sets that, so it isn't in the config while such a rate is only tried
 static uint8_t AntennaMode()
 {
-    return triedRate != UINT8_MAX && FHSSuseDualBand ? (uint8_t)TX_RADIO_MODE_GEMINI : config.GetAntennaMode();
+#if defined(MURMUR_ENCRYPT)
+    if (onOldRate)
+        return oldRate.txAntenna;
+#endif
+    return config.GetAntennaMode();
 }
 
 static bool inGeminiMode()
@@ -448,6 +452,10 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
   const uint8_t usualBefore = usualTlmDenom;
   usualTlmDenom = TLMratioEnumToValue(retVal);
   if (MurmurNeedsTelemetry()) retVal = TLM_RATIO_1_2;
+  // After a rate change the TX soon looks on the old rate again if it hears nothing, see CheckOldRate(). An RX that has come
+  // along would lose its control by that, so let it answer often until the first telemetry arrives.
+  else if (oldRate.valid && !tlmSinceRateChange)
+    retVal = std::max(TLM_RATIO_1_8, retVal);
   // With several receivers every other telemetry slot is for those that ask for the key. One that has restarted in
   // flight can only ask in these slots. If its signal is weak, a few per second are not enough. Right after our own
   // start every receiver needs a new key, so there are even more of these slots.
@@ -483,25 +491,26 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
 // The packet rate that the TX is on, or changes to as soon as the sync spam is out
 static uint8_t ICACHE_RAM_ATTR WantedRate()
 {
-  const uint8_t tried = triedRate;
-  return tried != UINT8_MAX ? tried : config.GetRate();
+#if defined(MURMUR_ENCRYPT)
+  if (onOldRate)
+    return oldRate.rate;
+#endif
+  return config.GetRate();
 }
 
-uint8_t adjustSwitchModeForAirRate(OtaSwitchMode_e eSwitchMode, uint8_t packetSize);
-
-// The saved switch mode fits the saved rate, but not always the tried one
-static uint8_t ICACHE_RAM_ATTR SwitchModeAt(uint8_t rate)
+static uint8_t ICACHE_RAM_ATTR WantedSwitchMode()
 {
-  const uint8_t switchMode = config.GetSwitchMode();
-  if (rate != triedRate)
-    return switchMode;
-  return adjustSwitchModeForAirRate((OtaSwitchMode_e)switchMode, get_elrs_airRateConfig(rate)->PayloadLength);
+#if defined(MURMUR_ENCRYPT)
+  if (onOldRate)
+    return oldRate.switchMode;
+#endif
+  return config.GetSwitchMode();
 }
 
 void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
 {
   const uint8_t Index = (syncSpamCounter) ? WantedRate() : ExpressLRS_currAirRate_Modparams->index;
-  const uint8_t SwitchEncMode = SwitchModeAt(Index);
+  const uint8_t SwitchEncMode = WantedSwitchMode();
 
   if (syncSpamCounter)
     --syncSpamCounter;
@@ -555,7 +564,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   expresslrs_rf_pref_params_s *const RFperf = get_elrs_RFperfParams(index);
   // Binding always uses invertIQ
   bool invertIQ = InBindingMode || (UID[5] & 0x01);
-  OtaSwitchMode_e newSwitchMode = (OtaSwitchMode_e)SwitchModeAt(index);
+  OtaSwitchMode_e newSwitchMode = (OtaSwitchMode_e)WantedSwitchMode();
 
   const bool subGHz = RadioBandMod::isB900(ModParams->radio_type);
 
@@ -643,9 +652,11 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   linkStats.rf_Mode = ModParams->enum_rate;
 
   handset->setPacketInterval(interval * ExpressLRS_currAirRate_Modparams->numOfSends);
-  // Not on every look for the RX, see CheckWaitingRate(): the event would stop a VTX command that waits to be
+#if defined(MURMUR_ENCRYPT)
+  // Not on every look for the RX, see CheckOldRate(): the event would stop a VTX command that waits to be
   // sent. The backpack needs it in binding mode
-  if (crsfTransmitter.waitingRate == UINT8_MAX || connectionState != disconnected || InBindingMode)
+  if (!oldRate.valid || connectionState != disconnected || InBindingMode)
+#endif
     setConnectionState(disconnected);
   rfModeLastChangedMS = millis();
 }
@@ -961,7 +972,6 @@ static void UARTconnected()
   webserverPreventAutoStart = true;
   rfModeLastChangedMS = millis(); // force syncspam on first packets
 #if defined(MURMUR_ENCRYPT)
-  UartConnected_Ms = rfModeLastChangedMS;
   rxAnswered = false;
   NoAnswerSince_Ms = rfModeLastChangedMS;
   // Not if only the handset was away and the RX missed the last rate change: then it isn't here
@@ -970,6 +980,7 @@ static void UARTconnected()
 #endif
 
   auto index = adjustPacketRateForBaud(config.GetRate());
+  PacketRateWillChange(index); // if the serial port is too slow for the saved one
   config.SetRate(index);
   if (connectionState == noCrossfire || connectionState < MODE_STATES)
   {
@@ -1014,6 +1025,25 @@ static void ChangeRadioParams()
   LbtEnableIfRequired();
 }
 
+#if defined(MURMUR_ENCRYPT)
+// Long enough for an RX on a weak link to hear a SYNC and to answer
+static uint32_t LookTime()
+{
+  return std::max<uint32_t>(1000, 64 * ExpressLRS_currAirRate_Modparams->interval / 1000);
+}
+
+// After a start, and when another model is selected
+static void LoadOldRate()
+{
+  onOldRate = false;
+  oldRate = config.GetOldRate();
+  oldRate.valid = oldRate.valid && oldRate.rate < RATE_MAX && oldRate.rate != config.GetRate();
+  onOldRate = oldRate.valid;
+  oldRateLooks = 1; // the RX can already be on the picked one
+  wentBack = false;
+}
+#endif
+
 static uint8_t SyncSpamAmountBeforeChange();
 
 void ModelUpdateReq()
@@ -1022,8 +1052,7 @@ void ModelUpdateReq()
   if (config.SetModelId(crsfTransmitter.modelId))
   {
 #if defined(MURMUR_ENCRYPT)
-    crsfTransmitter.SetWaitingRate(UINT8_MAX); // it was picked for the model before
-    triedRate = UINT8_MAX;
+    LoadOldRate();
 #endif
     // The new model can have another packet rate. Without a link a long announcement only delays the start
     syncSpamCounter = connectionState == connected ? SyncSpamAmountBeforeChange() : syncSpamAmount;
@@ -1249,92 +1278,123 @@ void SetSyncSpam()
 }
 
 /***
- * @brief When the TX restarts, a connected RX loses the slot count and hears nothing until its disconnect
- * timeout. A rate change in that time would leave it on the old rate for good. So this is true after a
- * start until the RX has answered, or for three of these timeouts: one until the RX notices, two to find
- * the TX again on a weak link.
+ * @brief The packet rate will be saved and then changed. Remember the old one, see CheckOldRate()
  */
-bool RxMayMissRateChange()
+void PacketRateWillChange(uint8_t newRate)
 {
 #if defined(MURMUR_ENCRYPT)
-  return connectionState == noCrossfire ||
-    (rxMayBeDeaf && millis() - UartConnected_Ms < 3U * get_elrs_RFperfParams(config.GetRate())->DisconnectTimeoutMs);
-#else
-  return false;
+  if (newRate == config.GetRate())
+    return;
+
+  syncSpamCounter = 0; // announce nothing until this is done
+  const bool neverLeft = onOldRate && oldRateLooks == 0;
+  onOldRate = false;
+  if (neverLeft && newRate == oldRate.rate)
+  {
+    // The pilot goes back before anything has happened
+    config.SetSwitchMode(oldRate.switchMode);
+    config.SetAntennaMode(oldRate.txAntenna);
+    oldRate.valid = false;
+    config.SetOldRate(oldRate);
+    return;
+  }
+  const bool goesBack = oldRate.valid && newRate == oldRate.rate;
+  if (!oldRate.valid || goesBack || wentBack)
+  {
+    const old_rate_t left = oldRate;
+    oldRate.rate = config.GetRate();
+    oldRate.switchMode = config.GetSwitchMode();
+    oldRate.txAntenna = config.GetAntennaMode();
+    oldRate.valid = true;
+    oldRateLooks = left.valid; // then the RX can be on either of them
+    if (goesBack) // so take the settings of that rate, too
+    {
+      config.SetSwitchMode(left.switchMode);
+      config.SetAntennaMode(left.txAntenna);
+    }
+  }
+  wentBack = goesBack && !wentBack;
+  oldRate.announced = connectionState == connected;
+  if (!oldRate.announced)
+  {
+    const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
+    onOldRate = !current || newRate != current->index;
+    config.SetOldRate(oldRate);
+  }
 #endif
 }
 
 /***
- * @brief The packet rate that the pilot picked while RxMayMissRateChange()
+ * @brief An RX that misses a rate change stays on the old rate and never searches another one. So until the
+ * RX has answered on the picked rate, don't forget the old one.
  *
- * The RX can be on the old rate and miss the change, or already be on the picked one, because it missed a
- * change before the start and the pilot goes back. So go to the picked rate at once, and if no answer comes,
- * look on both in turns. That never costs control: without an answer there are no session keys, and without
- * them the RX gets no channels at any rate. Stay where the RX is just answering, and on the old rate if there
- * are keys already, because only the handset was away.
+ * With a link the TX goes to the picked rate at once. Without one the RX can't hear the change, so the TX stays
+ * where the RX is and announces it when telemetry comes. Only if the RX has no key either, because the TX has
+ * restarted, the TX looks on both rates in turns. That costs no control, as the RX gets no channels without it.
  *
- * Every move is announced, so that an RX that has just heard the TX comes along. The picked rate is saved
- * when the RX has answered there, or when it can hear the change. If the TX restarts before that, it has
- * to come back on the rate of the RX.
+ * It also looks on both when no telemetry comes after a change. But then the RX may be there and have control,
+ * only the TX doesn't hear it. It hears the TX go and comes along, so the TX stays longer each time it is back
+ * where an RX that has missed the change is as well: on the old rate, or if the pilot has gone back, on the picked one.
+ *
+ * If the RX was connected when the change was announced, and then is found on the old rate, the new one
+ * doesn't work here. Then the old rate is the saved one again, or control would be lost over and over.
+ *
+ * The old rate is saved as well, so that the TX also looks there after a restart.
  */
-static void CheckWaitingRate()
+static void CheckOldRate()
 {
 #if defined(MURMUR_ENCRYPT)
-  static uint8_t lastPicked = UINT8_MAX;
-  const uint8_t waiting = crsfTransmitter.waitingRate;
-  if (waiting == UINT8_MAX)
-  {
-    lastPicked = UINT8_MAX;
-    return;
-  }
   // While binding, the current rate is the binding rate
-  if (InBindingMode || ModelUpdatePending)
+  if (!oldRate.valid || InBindingMode || ModelUpdatePending || config.IsModified() ||
+    (connectionState != connected && connectionState != disconnected))
     return;
 
-  const uint8_t picked = adjustPacketRateForBaud(waiting);
-  const bool isThere = picked == ExpressLRS_currAirRate_Modparams->index;
-  // Long enough for an RX on a weak link to hear a SYNC and to answer
-  const uint32_t lookTime = std::max<uint32_t>(1000, 64 * ExpressLRS_currAirRate_Modparams->interval / 1000);
-  const uint32_t noAnswerSince = NoAnswerSince_Ms; // read it before millis(), the interrupt can change it
-  const bool noAnswer = millis() - noAnswerSince > lookTime;
-  const bool answering = rxAnswered && !noAnswer;
-
-  // When the time is over, don't leave an RX that is just answering. Telemetry follows soon
-  const bool save = RxMayMissRateChange() ? isThere && rxAnswered && MurmurSessionReady()
-                                          : isThere || !rxMayBeDeaf || !answering;
-  if (save)
+  const bool isHere = connectionState == connected && tlmSinceRateChange && !rxMayBeDeaf;
+  if (isHere && (!onOldRate || oldRate.announced))
   {
-    crsfTransmitter.SavePacketRate(picked);
-    triedRate = UINT8_MAX;
-    if (crsfTransmitter.waitingRate == waiting) // or the screen's menu, on the other core, has just set another one
-      crsfTransmitter.SetWaitingRate(UINT8_MAX);
-  }
-  else
-  {
-    if (connectionState != disconnected)
-      return;
-
-    const uint8_t saved = config.GetRate();
-    const uint8_t wanted = WantedRate();
-    uint8_t next = wanted;
-    if (!answering && (wanted != saved || !MurmurKeyIsShared()))
+    if (onOldRate)
     {
-      if (picked != lastPicked)
-        next = picked;
-      else if (noAnswer)
-        next = wanted == saved ? picked : saved;
+      config.SetRate(oldRate.rate);
+      config.SetSwitchMode(oldRate.switchMode);
+      config.SetAntennaMode(oldRate.txAntenna);
     }
-    lastPicked = picked;
-    if (next == wanted)
-      return;
-    triedRate = next == saved ? UINT8_MAX : next;
+    onOldRate = false;
+    oldRate.valid = false;
+    config.SetOldRate(oldRate);
+    return; // CheckConfigChangePending() saves it
   }
 
+  if (!isHere)
+  {
+    uint32_t lookTime = LookTime();
+    if (onOldRate != wentBack && MurmurKeyIsShared())
+    {
+      if (oldRateLooks == 0)
+        return;
+      lookTime <<= std::min(oldRateLooks - 1, 3);
+    }
+    const uint32_t noAnswerSince = NoAnswerSince_Ms; // read it before millis(), the interrupt can change it
+    if (millis() - noAnswerSince <= lookTime)
+      return;
+  }
+
+  // Every move is announced, so that an RX that has just heard the TX comes along
+  oldRate.announced = oldRate.announced || isHere;
+  config.SetOldRate(oldRate);
+  onOldRate = !onOldRate;
+  if (onOldRate != wentBack && oldRateLooks < UINT8_MAX)
+    ++oldRateLooks;
   // CheckConfigChangePending() goes to WantedRate() after the sync spam, also if there is nothing to save
   syncSpamCounter = SyncSpamAmountBeforeChange();
   syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
   ModelUpdatePending = true;
 #endif
+}
+
+// For the menus. The TX can be on another rate while it looks for the RX, see CheckOldRate()
+bool SavedRateIsFullRes()
+{
+  return get_elrs_airRateConfig(config.GetRate())->PayloadLength == OTA8_PACKET_SIZE;
 }
 
 static void SendRxWiFiOverMSP()
@@ -1816,6 +1876,9 @@ void setup()
     }
 
     config.Load(); // Load the stored values from eeprom
+#if defined(MURMUR_ENCRYPT)
+    LoadOldRate();
+#endif
 
     Radio.currFreq = FHSSgetInitialFreq(); //set frequency first or an error will occur!!!
     #if defined(RADIO_SX127X)
@@ -1925,7 +1988,7 @@ void loop()
   }
 
   CheckReadyToSend();
-  CheckWaitingRate();
+  CheckOldRate();
   CheckConfigChangePending();
   DynamicPower_Update(now);
   VtxPitmodeSwitchUpdate();

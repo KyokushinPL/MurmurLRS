@@ -82,6 +82,19 @@ typedef struct {
                 linkMode:2;
 } model_config_t;
 
+// The packet rate that the pilot changed away from, while the RX hasn't answered on the new one. See CheckOldRate()
+typedef union {
+    struct {
+        uint32_t    rate:5,
+                    switchMode:2,
+                    txAntenna:2,
+                    announced:1,    // the RX was connected when the change was announced, so it has failed once
+                    modelId:6,
+                    valid:1;
+    };
+    uint32_t raw;
+} old_rate_t;
+
 typedef struct {
     uint8_t     pressType:1,    // 0 short, 1 long
                 count:3,        // 1-8 click count for short, .5sec hold count for long
@@ -134,6 +147,7 @@ public:
 
     // Getters
     uint8_t GetRate() const { return m_model->rate; }
+    old_rate_t GetOldRate() const;
     uint8_t GetTlm() const { return m_model->tlm; }
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
@@ -162,6 +176,7 @@ public:
 
     // Setters
     void SetRate(uint8_t rate);
+    void SetOldRate(old_rate_t oldRate);
     void SetTlm(uint8_t tlm);
     void SetPower(uint8_t power);
     void SetDynamicPower(bool dynamicPower);
@@ -197,6 +212,7 @@ private:
     uint32_t     m_modified;
     model_config_t *m_model;
     uint8_t     m_modelId;
+    old_rate_t  m_oldRate = {}; // one for all models: an RX that was switched on again looks for the TX by itself
 #if defined(PLATFORM_ESP32)
     nvs_handle  handle;
 #else
