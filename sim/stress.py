@@ -204,6 +204,13 @@ def rates():
                 out.append(case("rates", f"{NAMES[preset]}, switch to {name} undone {when} a 50 s blackout, with an RX "
                                 "reboot at its end", preset, [f"rate,at=10,len={length}",
                                 f"loss,dir=both,at={dark},len=50", "reboot,end=rx,at=60"], *a, events=["loss"]))
+            # The receiver can't hear these changes and stays on the old rate.
+            for off in (0.1, 0.5, 2):
+                out.append(case("rates", f"{NAMES[preset]}, switch to {name} during a 3 s blackout", preset,
+                                ["loss,dir=both,at=10,len=3", f"rate,at={10 + off}"], *a, events=["loss"]))
+            out.append(case("rates", f"{NAMES[preset]}, switch to {name} during a 5 s blackout, with a TX reboot after it",
+                            preset, ["loss,dir=both,at=10,len=5", "rate,at=12", "reboot,end=tx,at=14"], *a,
+                            events=["loss"]))
             for off in (0.1, 0.3, 1, 2, 10):
                 out.append(case("rates", f"{NAMES[preset]}, switch to {name}, then an RX reboot 0.1 to 10 s later",
                                 preset, ["rate,at=10", f"reboot,end=rx,at={10 + off}"], *a, events=["reboot-rx"]))
