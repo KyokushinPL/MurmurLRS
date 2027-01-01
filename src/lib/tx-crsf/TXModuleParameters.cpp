@@ -366,7 +366,7 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
     "",           //warning1, reserved for future use
     "Not while connected",  //critical warning3, trying to change a protected value while connected
     "Baud rate too low",  //critical warning2, changing packet rate and baud rate too low
-    ""   //critical warning1, reserved for future use
+    "Connect the receiver first"  //critical warning1, changing something that the receiver must hear of
   };
 
   setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
@@ -875,6 +875,14 @@ void TXModuleEndpoint::registerParameters()
     if (!firmwareOptions.is_airport)
     {
       registerParameter(&luaModelMatch, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(MURMUR_ENCRYPT)
+        // The RX has to hear of it, or it holds back the sticks
+        if (connectionState != connected)
+        {
+          setWarningFlag(LUA_FLAG_ERROR_NOT_CONNECTED, true);
+          return;
+        }
+#endif
         bool newModelMatch = arg;
         config.SetModelMatch(newModelMatch);
         if (connectionState == connected)

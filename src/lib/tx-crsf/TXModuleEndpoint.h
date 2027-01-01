@@ -14,7 +14,7 @@ enum warningFlags
     // bit 5,6,7 are critical warning flag, block the lua screen until user confirm to suppress the warning.
     LUA_FLAG_ERROR_CONNECTED,
     LUA_FLAG_ERROR_BAUDRATE,
-    LUA_FLAG_CRITICAL_WARNING2,
+    LUA_FLAG_ERROR_NOT_CONNECTED,
 };
 
 class TXModuleEndpoint final : public RxTxEndpoint {
