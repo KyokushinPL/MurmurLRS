@@ -1242,6 +1242,14 @@ static void CheckConfigChangePending()
     if (syncSpamCounter > 0)
       return;
 
+#if defined(MURMUR_ENCRYPT)
+    // Saving takes the place of a packet. An RX that has just come to this rate gives out no sticks until it has had every
+    // switch, and in wide mode each comes only twice in 16 slots. So wait for that, unless the rate changes again.
+    if (!ModelUpdatePending && WantedRate() == ExpressLRS_currAirRate_Modparams->index &&
+      millis() - rfModeLastChangedMS < 64 * ExpressLRS_currAirRate_Modparams->interval / 1000)
+      return;
+#endif
+
     // wait until no longer transmitting
     WaitForTransmitComplete();
 #if defined(MURMUR_ENCRYPT)
