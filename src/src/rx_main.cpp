@@ -885,6 +885,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 static volatile bool murmurSavedAhead; // the saved rate was only announced, the TX has not been heard there yet
 static bool murmurSavedTooLate; // the TX did not turn up on such a rate in time, so don't save ahead again
 static uint32_t murmurLostMillis; // when the slot timer stopped, for MurmurResyncCounter()
+static volatile bool murmurSetClock = false; // on the first SYNC after a restart, see CheckConfigChangePending()
 static volatile uint32_t murmurTentativeMillis; // when a SYNC started this connection
 static uint32_t murmurFragmentMillis; // when fragments that fit together came in last
 static uint8_t murmurLockedRate, murmurAltRate; // rate we connected on, other rate the TX may be on
@@ -1043,6 +1044,7 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 #if defined(MURMUR_ENCRYPT)
     murmurConnectionEnds();
     murmurTentativeMillis = now;
+    murmurSetClock = !LockRFmode;
 #endif
     PFDloop.reset();
     setConnectionState(tentative);
@@ -1843,7 +1845,7 @@ static void setupConfigAndPocCheck()
     config.Load();
 
     // If bound, track number of plug/unplug cycles to go to binding mode in eeprom
-    if (config.GetIsBound() && config.GetPowerOnCounter() < 3)
+    if (CanBindOverTheAir && config.GetIsBound() && config.GetPowerOnCounter() < 3)
     {
         config.SetPowerOnCounter(config.GetPowerOnCounter() + 1);
         config.Commit();
@@ -2138,6 +2140,9 @@ static void ExitBindingMode()
 
 static void updateBindingMode(unsigned long now)
 {
+    if (!CanBindOverTheAir)
+        return;
+
 #if defined(RADIO_LR1121) || defined(RADIO_LR2021)
     static uint32_t BindingRateChangeMs;
     constexpr uint32_t BindingRateChangeCyclePeriodMs = 125U;
@@ -2214,6 +2219,9 @@ static void updateBindingMode(unsigned long now)
 
 void EnterBindingModeSafely()
 {
+    if (!CanBindOverTheAir)
+        return;
+
     // Will not enter Binding mode if in the process of a passthrough update
     // or currently binding
     if (connectionState == serialUpdate || InBindingMode)
@@ -2345,7 +2353,7 @@ static void updateSwitchMode()
 }
 
 #if defined(MURMUR_ENCRYPT)
-// The first SYNC of a connection changes settings: the start rate, the power on counter. The
+// The first SYNC of a connection can change settings, such as the start rate. The
 // timer and the radio have to stop for the 5 to 100 ms it takes to save them. Dropping the
 // connection as well would cost 1 to 3 s more, until the next SYNC. The TX keeps sending, so
 // count the slots that pass and carry on at its next hop. No control is lost, because it only
@@ -2424,6 +2432,15 @@ static void CheckConfigChangePending()
     {
         config.SetRateInitialIdx(ExpressLRS_nextAirRateIndex);
         murmurSavedAhead = true;
+    }
+#endif
+#if defined(MURMUR_ENCRYPT)
+    // After a restart there is often nothing to save. But then the timer would take up to 0.1 s longer to
+    // find its place behind the packets, and control starts only after that
+    if (murmurSetClock && !config.IsModified())
+    {
+        murmurSetClock = false;
+        murmurSaveTentative();
     }
 #endif
     if (config.IsModified() && !InBindingMode && connectionState < NO_CONFIG_SAVE_STATES)

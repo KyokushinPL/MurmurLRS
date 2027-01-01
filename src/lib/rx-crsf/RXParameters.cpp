@@ -654,16 +654,19 @@ void RXEndpoint::registerParameters()
     });
   }
 
-  registerParameter(&luaBindStorage, [](propertiesCommon* item, uint8_t arg) {
-    config.SetBindStorage((rx_config_bindstorage_t)arg);
-  });
-  registerParameter(&luaBindMode, [this](propertiesCommon* item, uint8_t arg){
-    // Complete when TX polls for status i.e. going back to idle, because we're going to lose connection
-    if (arg == lcsQuery) {
-      deferExecutionMillis(200, EnterBindingModeSafely);
-    }
-    sendCommandResponse(&luaBindMode, arg < 5 ? lcsExecuting : lcsIdle, arg < 5 ? "Entering..." : "");
-  });
+  if (CanBindOverTheAir)
+  {
+    registerParameter(&luaBindStorage, [](propertiesCommon* item, uint8_t arg) {
+      config.SetBindStorage((rx_config_bindstorage_t)arg);
+    });
+    registerParameter(&luaBindMode, [this](propertiesCommon* item, uint8_t arg){
+      // Complete when TX polls for status i.e. going back to idle, because we're going to lose connection
+      if (arg == lcsQuery) {
+        deferExecutionMillis(200, EnterBindingModeSafely);
+      }
+      sendCommandResponse(&luaBindMode, arg < 5 ? lcsExecuting : lcsIdle, arg < 5 ? "Entering..." : "");
+    });
+  }
 
   registerParameter(&luaModelNumber);
   registerParameter(&luaELRSversion);

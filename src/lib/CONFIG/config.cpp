@@ -1130,7 +1130,7 @@ void RxConfig::UpgradeUid(uint8_t *onLoanUid, uint8_t *boundUid)
 
 bool RxConfig::GetIsBound() const
 {
-    if (m_config.bindStorage == BINDSTORAGE_VOLATILE)
+    if (CanBindOverTheAir && m_config.bindStorage == BINDSTORAGE_VOLATILE)
         return false;
     return OtaUidIsBound(m_config.uid);
 }

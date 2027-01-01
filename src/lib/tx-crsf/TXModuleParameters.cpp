@@ -1010,7 +1010,7 @@ void TXModuleEndpoint::registerParameters()
   registerParameter(&luaBLEJoystick, wifiBleCallback);
   #endif
 
-  if (HAS_RADIO) {
+  if (HAS_RADIO && CanBindOverTheAir) {
     registerParameter(&luaBind, sendCallback);
   }
 

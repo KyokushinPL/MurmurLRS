@@ -50,6 +50,9 @@ RX_MODEL  += $(shell sed -n 's/.*murmurHeardWait = \([0-9]*\);.*/-DSIM_RX_HEARD_
 RX_MODEL  += $(shell grep -q 'handshakeHeard = MurmurPoll' $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_HANDSHAKE_COUNTS)
 RX_MODEL  += $(shell grep -q 'handshakeHeard == MurmurLink::Message' $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_FRAGMENTS_COUNT)
 
+# Whether an encrypted receiver counts its starts for the binding mode
+RX_MODEL  += $(shell grep -q CanBindOverTheAir $(SRC)/include/common.h 2>/dev/null && echo -DSIM_NO_BINDING_MODE)
+
 # Whether receivers with the same phrase have IDs and leave each other telemetry slots
 RX_MODEL  += $(shell grep -q MurmurReceiverId $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_ID)
 

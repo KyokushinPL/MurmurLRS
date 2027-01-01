@@ -702,7 +702,11 @@ void boot(uint32_t t)
     model_match = false;
     rate_next = false;
     save_pending = false;
+#if defined(SIM_NO_BINDING_MODE) && defined(MURMUR_ENCRYPT)
+    counting_boots = false;
+#else
     counting_boots = true;
+#endif
     boot_ms = t;
     rf_locked = false;
     heard = false;

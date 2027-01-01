@@ -322,6 +322,13 @@ uint8_t enumRatetoIndexSafe(expresslrs_RFrates_e const eRate);
 extern bool connectionHasModelMatch;
 extern bool teamraceHasModelMatch;
 extern bool InBindingMode;
+// With encryption the phrase is compiled in, and a bind packet can't get through without session keys. So binding mode
+// could do nothing and might never end, and three short power cuts in flight would be enough to start it on an RX.
+#if defined(MURMUR_ENCRYPT)
+constexpr bool CanBindOverTheAir = false;
+#else
+constexpr bool CanBindOverTheAir = true;
+#endif
 extern uint8_t ExpressLRS_currTlmDenom;
 extern expresslrs_mod_settings_s *ExpressLRS_currAirRate_Modparams;
 extern expresslrs_rf_pref_params_s *ExpressLRS_currAirRate_RFperfParams;

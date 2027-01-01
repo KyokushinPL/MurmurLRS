@@ -1366,7 +1366,7 @@ void SendUIDOverMSP()
 
 static void EnterBindingMode()
 {
-  if (InBindingMode)
+  if (!CanBindOverTheAir || InBindingMode)
       return;
 
   // Disable the TX timer and wait for any TX to complete
