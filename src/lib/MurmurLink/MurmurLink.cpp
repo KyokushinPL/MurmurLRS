@@ -125,7 +125,7 @@ void MURMUR_HANDSHAKE_ATTR MurmurLink::peerHas(const uint8_t frame[6])
     skip_ = fragments_;
 }
 
-bool ICACHE_RAM_ATTR MurmurLink::takeFrame(uint8_t frame[6], uint8_t part)
+bool MURMUR_HANDSHAKE_ATTR MurmurLink::takeFrame(uint8_t frame[6], uint8_t part)
 {
     const bool taken = nextFrame(frame, taken_ & part);
     taken_ = taken ? taken_ | part : taken_ & ~part;

@@ -326,7 +326,7 @@ bool ICACHE_RAM_ATTR MurmurNonceAligned()
 
 static inline uint8_t ICACHE_RAM_ATTR HybridWideNonceToSwitchIndex(uint8_t const nonce);
 
-bool ICACHE_RAM_ATTR MurmurPrepareSessionPacket(OTA_Packet_s *packet)
+bool MURMUR_HANDSHAKE_ATTR MurmurPrepareSessionPacket(OTA_Packet_s *packet)
 {
     MurmurLock lock;
     if (!murmur_link) return false;

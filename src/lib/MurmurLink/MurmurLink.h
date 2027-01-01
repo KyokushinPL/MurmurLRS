@@ -34,7 +34,7 @@ public:
     Heard poll(uint32_t now, uint32_t count = 0);
     void MURMUR_HANDSHAKE_ATTR receive(const uint8_t frame[6]);
     // part: a bit for what only this slot and few others carry of the RC data (a switch), 0 if they are all the same
-    bool ICACHE_RAM_ATTR takeFrame(uint8_t frame[6], uint8_t part = 0);
+    bool MURMUR_HANDSHAKE_ATTR takeFrame(uint8_t frame[6], uint8_t part = 0);
     void ICACHE_RAM_ATTR authenticated();
     bool ready() const; // not for ISRs
     // The envelope for a slot with nothing to send. From an RX it asks for an exchange. It also says which fragments
