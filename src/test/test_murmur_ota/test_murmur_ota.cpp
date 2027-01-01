@@ -621,6 +621,7 @@ static uint32_t lockReceiver(uint8_t size, bool tx = false)
 {
     OtaUpdateSerializers(smWideOr8ch, size);
     OtaNonce = 0; initSession(tx);
+    if (tx) MurmurTestSetSendEpoch(5000); // telemetry that doesn't go by our count
     uint32_t counter = 1;
     for (; counter < 600; ++counter) {
         OtaNonce = counter; MurmurTrackNonce();
@@ -1316,6 +1317,7 @@ static void findTelemetry(uint8_t size, unsigned silence, int distance, unsigned
     for (unsigned i = 0; i < 1000; ++i) MurmurPoll(0); // the first HELLO drops the keys
     MurmurInstallSessionKeys(up, down, 0);
     MurmurResetCounter();
+    MurmurTestSetSendEpoch(5000); // telemetry that doesn't go by our count
     uint32_t counter = 0;
     auto pass = [&](unsigned slots) {
         while (slots--) {
@@ -1384,6 +1386,68 @@ static void findRc(uint8_t size, unsigned ahead)
         OtaNonce = ++counter; MurmurTrackNonce();
         for (unsigned j = 0; j < 300; ++j) MurmurPoll(0);
         TEST_ASSERT_FALSE(receivePeer(counter, size));
+    }
+}
+
+static bool sendsTelemetryWith(uint32_t counter, uint8_t size)
+{
+    const uint8_t down[16] = {5,6,7,8};
+    OTA_Packet_s packet{};
+    packet.std.type = PACKET_TYPE_DATA;
+    OtaGeneratePacketCrc(&packet);
+    const bool std4 = size == OTA4_PACKET_SIZE;
+    return murmur_decrypt_packet(down, counter, PACKET_TYPE_DATA, 1, reinterpret_cast<uint8_t *>(&packet) + 1,
+        (std4 ? OTA4_CRC_CALC_LEN : OTA8_CRC_CALC_LEN) - 1,
+        std4 ? (packet.std.crcHigh << 8) | packet.std.crcLow : packet.full.crc, std4 ? 14 : 16);
+}
+
+// The RX gives its telemetry the count of the TX's packets, also after a lost link or a rate change
+void test_telemetry_has_the_count_of_the_tx()
+{
+    for (uint8_t size : {OTA4_PACKET_SIZE, OTA8_PACKET_SIZE}) {
+        const uint8_t up[16] = {1,2,3,4}, down[16] = {5,6,7,8};
+        OtaUpdateSerializers(smWideOr8ch, size);
+        OtaNonce = 5001;
+        MurmurInit(false);
+        MurmurInstallSessionKeys(up, down, 5000); // the RX got that count with the key
+        TEST_ASSERT_TRUE(sendsTelemetryWith(5001, size));
+
+        uint32_t counter = lockReceiver(size);
+        auto slot = [&]() { OtaNonce = ++counter; MurmurTrackNonce(); };
+        slot();
+        TEST_ASSERT_TRUE(sendsTelemetryWith(counter, size));
+        for (uint32_t away : {40000U, 300U, 3U, 7000U}) {
+            MurmurResetCounter();            // LostConnection()
+            counter += away;
+            OtaNonce = counter;              // SYNC
+            MurmurResyncCounter(away);
+            while (!receivePeer(counter, size)) slot();
+            slot();
+            TEST_ASSERT_TRUE(sendsTelemetryWith(counter, size));
+        }
+        // A SYNC can move the slot back, but no count comes twice
+        OtaNonce = counter; MurmurSyncNonce();
+        TEST_ASSERT_TRUE(sendsTelemetryWith(counter + 256, size));
+        OtaNonce = counter - 1; MurmurSyncNonce();
+        TEST_ASSERT_TRUE(sendsTelemetryWith(counter + 2 * 256 - 1, size));
+    }
+}
+
+// So the TX takes the first telemetry packet after a rate change
+void test_first_telemetry_counts_after_a_rate_change()
+{
+    for (uint8_t size : {OTA4_PACKET_SIZE, OTA8_PACKET_SIZE}) {
+        OtaUpdateSerializers(smWideOr8ch, size);
+        OtaNonce = 0; initSession(true, true);
+        uint32_t counter = 0;
+        for (unsigned slots : {5, 300, 40, 2000}) {
+            while (slots--) { OtaNonce = ++counter; MurmurTrackNonce(); }
+            TEST_ASSERT_TRUE(receivePeer(counter, size, true));
+            TEST_ASSERT_FALSE(receivePeer(counter, size, true));
+            MurmurResetCounter();            // SetRFLinkRate()
+            TEST_ASSERT_FALSE(receivePeer(counter, size, true));
+            counter += 256;
+        }
     }
 }
 
@@ -1520,6 +1584,8 @@ int main()
     RUN_TEST(test_counter_exhaustion_blocks_application_packets);
     RUN_TEST(test_sparse_downlink_acquires_across_epochs);
     RUN_TEST(test_resync_after_long_disconnect_acquires_quickly);
+    RUN_TEST(test_telemetry_has_the_count_of_the_tx);
+    RUN_TEST(test_first_telemetry_counts_after_a_rate_change);
     RUN_TEST(test_cleartext_sync_is_discovery_only);
     RUN_TEST(test_rate_recovery_preserves_live_history_with_clock_overshoot);
     RUN_TEST(test_one_match_elsewhere_does_not_move_the_count);

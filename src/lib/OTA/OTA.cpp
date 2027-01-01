@@ -59,10 +59,10 @@ static volatile bool murmur_out_of_step = false; // then they fitted only whole 
 #define MURMUR_MAX_EPOCH 0xFFFFFFU
 
 // A packet that did not fit our count of the other end. Without a link the two counts drift apart:
-// the RX's telemetry count stands still, the handset restarts, or the TX sends at a faster packet
-// rate than the one the RX is on. From then on both count the same slots again and the distance stays
-// the same. MurmurPoll() looks for it, because telemetry comes only a few times a second and RC at
-// 25Hz not much more often, too rarely for a search with two tries per packet.
+// the handset restarts, or the TX sends at a faster packet rate than the one the RX is on. From then
+// on both count the same slots again and the distance stays the same. MurmurPoll() looks for it,
+// because telemetry comes only a few times a second and RC at 25Hz not much more often, too rarely
+// for a search with two tries per packet.
 struct MurmurUnmatched {
     uint8_t payload[OTA8_CRC_CALC_LEN - 1];
     uint8_t payload_len, header, nonce, mac_bits;
@@ -381,7 +381,7 @@ void MurmurResetCounter()
 #if defined(MURMUR_LINK_DIAGNOSTICS)
     ++murmur_diagnostics.resets;
 #endif
-    ++murmur_send_epoch;
+    if (murmur_is_tx) ++murmur_send_epoch; // the RX follows this count
     murmur_send_prev = OtaNonce;
     murmur_prev_nonce = OtaNonce;
     murmur_epoch_locked = murmur_count_kept = murmur_in_step = murmur_out_of_step = false;
@@ -482,6 +482,10 @@ static void ICACHE_RAM_ATTR MurmurGeneratePacketCrc(OTA_Packet_s * const otaPktP
         OriginalGenerateCrc(otaPktPtr);
         return;
     }
+    // The RX gives its telemetry the count of the TX's packets. So after a rate change or a lost link the TX knows that
+    // count as well, and takes the first telemetry packet that it hears.
+    if (!murmur_is_tx && (murmur_epoch_locked || murmur_count_kept))
+        murmur_send_epoch = std::max(murmur_send_epoch, MurmurGetCounter() >> 8);
     uint32_t counter = (murmur_send_epoch << 8) | OtaNonce;
     // Multiple packets in a Gemini slot and backwards SYNC corrections also
     // need distinct nonces. Only this transmit high-water mark allocates them.
@@ -600,6 +604,7 @@ static bool ICACHE_RAM_ATTR MurmurValidatePacketCrcImpl(OTA_Packet_s * const ota
         epoch = murmur_acquire_epoch + (clock_epoch - murmur_acquire_clock_epoch);
     }
     const uint32_t expected = (expected_epoch << 8) | nonce;
+    const uint32_t own = (murmur_send_epoch << 8) | nonce; // TX: the count that the RX goes by
     const bool try_shift = murmur_shift_tries;
     const uint32_t first = (epoch << 8) | candidate_nonce;
     // While others have to confirm a packet that fitted elsewhere, the second try is for our own count.
@@ -617,8 +622,10 @@ static bool ICACHE_RAM_ATTR MurmurValidatePacketCrcImpl(OTA_Packet_s * const ota
                 candidate_nonce = (uint8_t)(expected + murmur_count_shift);
             } else if (try_expected)
                 epoch = expected_epoch;
-            else if (murmur_is_tx)
-                break; // MurmurPoll() searches
+            else if (murmur_is_tx) {
+                if (murmur_epoch_locked || first == own) break; // MurmurPoll() searches
+                epoch = own >> 8;
+            }
             else if (step == 0)
                 epoch = expected_epoch + !(murmur_epoch_locked && murmur_candidate_nonce_offset);
             else if (step == 4) {
@@ -664,7 +671,8 @@ static bool ICACHE_RAM_ATTR MurmurValidatePacketCrcImpl(OTA_Packet_s * const ota
 #endif
         if (!murmur_decrypt_packet(murmur_receive_key, candidate, ad_header, direction,
                                   payload, payload_len, received_mac, mac_bits)) continue;
-        const bool kept = !murmur_epoch_locked && murmur_count_kept && candidate == expected;
+        const bool kept = !murmur_epoch_locked &&
+            ((murmur_count_kept && candidate == expected) || (murmur_is_tx && candidate == own));
         const bool moved = !murmur_is_tx && murmur_in_step && candidate - expected + 1 > 1;
         // On the TX a match at the second attempt is the third packet with this distance.
         if (murmur_epoch_locked || (murmur_is_tx && attempt) || kept) {
