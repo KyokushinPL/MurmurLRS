@@ -298,6 +298,15 @@ void TxConfig::Load()
         }
     } // for each model
 
+    // The power can have gone before the model was saved as well, see Commit()
+    if (m_oldRate.valid && m_oldRate.modelId < CONFIG_TX_MODEL_CNT && m_oldRate.newRate < RATE_MAX && isSupportedRFRate(m_oldRate.newRate))
+    {
+        model_config_t &model = m_config.model_config[m_oldRate.modelId];
+        model.rate = m_oldRate.newRate;
+        model.switchMode = m_oldRate.newSwitchMode;
+        model.txAntenna = m_oldRate.newTxAntenna;
+    }
+
     if (version != TX_CONFIG_VERSION)
     {
         m_modified |= EVENT_CONFIG_VERSION_CHANGED;
@@ -448,6 +457,12 @@ TxConfig::Commit()
         uint32_t value = Model_to_U32(m_model);
         char model[10] = "model";
         itoa(m_modelId, model+5, 10);
+        // The power can go between the two. So as long as both packet rates count, they are saved together first, see Load()
+        if (GetOldRate().valid)
+        {
+            SetOldRate(m_oldRate); // now the picked rate is set
+            nvs_set_u32(handle, "oldrate", m_oldRate.raw);
+        }
         nvs_set_u32(handle, model, value);
         // Doesn't write if it is the same
         nvs_set_u32(handle, "oldrate", m_oldRate.raw);
@@ -523,6 +538,9 @@ void
 TxConfig::SetOldRate(old_rate_t oldRate)
 {
     oldRate.modelId = m_modelId;
+    oldRate.newRate = GetRate();
+    oldRate.newSwitchMode = GetSwitchMode();
+    oldRate.newTxAntenna = GetAntennaMode();
     if (!oldRate.valid)
     {
         // Keep that of another model
@@ -533,7 +551,9 @@ TxConfig::SetOldRate(old_rate_t oldRate)
     if (m_oldRate.raw != oldRate.raw)
     {
         m_oldRate = oldRate;
+#if defined(PLATFORM_ESP32) // others don't save it
         m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+#endif
     }
 }
 

@@ -1079,6 +1079,10 @@ static uint8_t SyncSpamAmountBeforeChange();
 void ModelUpdateReq()
 {
   // Force synspam with the current rate parameters in case already have a connection established
+#if defined(MURMUR_ENCRYPT)
+  if (oldRate.valid && crsfTransmitter.modelId != config.GetModelId())
+    config.SetOldRate(oldRate); // for when the pilot comes back to this model
+#endif
   if (config.SetModelId(crsfTransmitter.modelId))
   {
 #if defined(MURMUR_ENCRYPT)
@@ -1142,6 +1146,11 @@ static void CheckConfigChangePending()
 
     // wait until no longer transmitting
     WaitForTransmitComplete();
+#if defined(MURMUR_ENCRYPT)
+    // If the TX restarts before the RX has answered on the new rate, it must look on both
+    if (oldRate.valid)
+      config.SetOldRate(oldRate);
+#endif
     // Set the commitInProgress flag to prevent any other RF SPI traffic during the commit from RX or scheduled TX
     commitInProgress = true;
     // If telemetry expected in the next interval, the radio was in RX mode

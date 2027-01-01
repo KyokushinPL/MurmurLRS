@@ -90,7 +90,10 @@ typedef union {
                     txAntenna:2,
                     announced:1,    // the RX was connected when the change was announced, so it has failed once
                     modelId:6,
-                    valid:1;
+                    valid:1,
+                    newRate:5,      // the picked one, and its settings. SetOldRate() sets them
+                    newSwitchMode:2,
+                    newTxAntenna:2;
     };
     uint32_t raw;
 } old_rate_t;
