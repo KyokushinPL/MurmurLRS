@@ -239,7 +239,8 @@ state with every output (see Boot entropy).
 
 ## Firmware integration
 
-- OTA type `0b11` carries session fragments with the stock outer CRC. The CRC
+- OTA type `0b11` carries session fragments with the stock outer CRC, which here
+  also covers the place in the hop sequence (`OtaHopIndex`). The CRC
   detects corruption; only the complete HMAC-authenticated message can install
   keys. An index of 15 denotes an idle envelope. From an RX it asks for keys. These
   packets never enter RC/data dispatch. Standard and full-resolution packet sizes are
