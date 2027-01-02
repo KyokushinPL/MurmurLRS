@@ -152,7 +152,7 @@ struct Turns
         bool tx = !restart, rx = !hasLink;
         uint32_t rxSince = hasLink ? restart + rate[0].timeout - off : rxTime;
         bool cameWithTx = !rxIsLate && !hasLink;
-        uint8_t looks = restart ? UINT8_MAX : 0;
+        uint8_t looks = restart ? RateTurns::looksAtStart(rate[0], rate[1]) : 0;
         uint32_t early = 0, stay;
         for (uint32_t txSince = restart; txSince < 300000; txSince += stay, tx = !tx)
         {
@@ -166,7 +166,8 @@ struct Turns
             }
             stay = look + announcing(tx) + saving;
             const uint32_t cycle = rate[tx].hopCycle / 1000;
-            const uint32_t call = RateTurns::hopsPerCall * hop[tx] / 1000, calls = txSince + RateTurns::slotsBeforeCalls * rate[tx].interval / 1000;
+            const uint32_t hops = restart ? RateTurns::hopsPerFirstCall(rate[tx].hopCycle / hop[tx]) : RateTurns::hopsPerCall;
+            const uint32_t call = hops * hop[tx] / 1000, calls = txSince + RateTurns::slotsBeforeCalls * rate[tx].interval / 1000;
             for (uint32_t sync = txSince; sync < txSince + look;
                  sync = std::min(sync + cycle - (sync - txSince) % cycle, sync < calls ? calls : sync + call - (sync - calls) % call))
             {
@@ -293,16 +294,40 @@ void test_the_TX_finds_the_RX_after_a_restart()
             t.reaches[0] = dead != 0;
             t.reaches[1] = dead != 1;
             // The RX may have been on the other rate for longer and longer
-            const uint32_t first = t.txLook(false, UINT8_MAX), second = t.txLook(true, UINT8_MAX);
+            const uint8_t looks = RateTurns::looksAtStart(t.rate[0], t.rate[1]);
+            const uint32_t both = looks < 4 ? t.txStay(false, looks) + t.txStay(true, looks + 1) : 0;
+            const uint32_t first = t.txLook(false, 4), second = t.txLook(true, 4);
             for (t.restart = 500; t.restart < 12 * t.round(); t.restart += 97)
-                TEST_ASSERT_LESS_OR_EQUAL_UINT32(t.restart + (dead ? t.round() + 300 + calls : first + second + t.round()), t.meet());
+                TEST_ASSERT_LESS_OR_EQUAL_UINT32(t.restart + both + (dead ? t.round() + 300 + calls : first + second + t.round()), t.meet());
             // or it still had a link
             t.hasLink = true;
             t.restart = 10000;
             if (dead)
-                TEST_ASSERT_LESS_OR_EQUAL_UINT32(t.restart + t.rate[0].timeout, t.meet());
+                TEST_ASSERT_LESS_OR_EQUAL_UINT32(t.restart + std::max<uint32_t>(t.rate[0].timeout, both), t.meet());
             t.hasLink = false;
         }
+    });
+}
+
+// An RX that has a link hops until that times out. It hears a call when both are on the sync channel in the same hop
+void test_a_restarted_TX_soon_calls_an_RX_that_still_hops()
+{
+    for (const uint32_t channels : {3, 4, 8, 13, 20, 29, 40, 80}) // of all regulatory domains
+    {
+        const uint32_t call = RateTurns::hopsPerFirstCall(channels);
+        for (uint32_t ahead = 0; ahead < channels; ++ahead)
+        {
+            uint32_t hop = 0;
+            while (hop % call || (hop + ahead) % channels)
+                TEST_ASSERT_LESS_THAN_UINT32(5 * channels, ++hop);
+        }
+    }
+    forAllChanges([](const Turns &t) {
+        const uint8_t looks = RateTurns::looksAtStart(t.rate[0], t.rate[1]);
+        if (t.rate[0].interval <= 10000 && t.rate[1].interval <= 10000) // it can be on either
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(1300, t.txStay(false, looks));
+        else
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(t.rate[0].timeout, t.txStay(false, looks));
     });
 }
 
@@ -332,6 +357,7 @@ int main()
     RUN_TEST(test_out_of_step_they_meet_as_well);
     RUN_TEST(test_the_TX_waits_for_the_RX_when_the_pilot_goes_back);
     RUN_TEST(test_the_TX_finds_the_RX_after_a_restart);
+    RUN_TEST(test_a_restarted_TX_soon_calls_an_RX_that_still_hops);
     RUN_TEST(test_announcements_fit_into_a_moment);
     return UNITY_END();
 }

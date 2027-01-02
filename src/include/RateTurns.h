@@ -25,6 +25,9 @@ public:
     /// Every so many hops the TX calls the RX on the sync channel. Not every fourth: in wide mode that would always take
     /// the same switches from an RX that does have control, and it gives out no sticks until it has had all of them.
     static constexpr uint8_t hopsPerCall = 5;
+    /// After a start of the TX no RX has control yet, so then it calls more often. An RX that hasn't noticed the start still
+    /// hops and comes to the sync channel once in as many hops as there are channels. Without a common factor the two meet there.
+    static constexpr uint8_t hopsPerFirstCall(const uint32_t channels) { return channels % 3 ? 3 : hopsPerCall; }
     /// It starts after so many slots without an answer, because an RX that has just heard the TX needs every packet
     static constexpr uint8_t slotsBeforeCalls = 32;
 
@@ -54,14 +57,25 @@ public:
      * @brief How long the TX waits for an answer before it announces that it goes to the other rate, in ms.
      * @param early the TX has come so much before its turn, because the pilot has gone back to the old rate. The RX can't
      * know that and comes when the turn starts.
-     * @param looks how many it has had since the change, or UINT8_MAX if it has started since then and doesn't know the RX's turns
+     * @param looks how many it has had since the change. After a start of the TX see looksAtStart()
      */
     static uint32_t txLook(const Rate &rate, const Rate &other, const uint32_t early, const uint8_t looks)
     {
-        if (looks < 4)
+        if (looks < shortLooks)
             return look(rate.interval) + early;
         // Until the RX must have come, even if that still had a link on this rate, and has had time to answer
         return std::max(turn(rate, other) + turn(other, rate) + 800, rate.timeout);
+    }
+
+    /**
+     * @brief After a start the TX doesn't know the turns of the RX, so it would stay on each rate at once. But if the RX still has its
+     * link, it is on one of the two and hears a call there within a second. So first a short look on each, except at 25 and 50Hz,
+     * where the calls come too seldom.
+     * @return how many looks count as done
+     */
+    static uint8_t looksAtStart(const Rate &rate, const Rate &other)
+    {
+        return std::max(look(rate.interval), look(other.interval)) > 1000 ? shortLooks : shortLooks - 2;
     }
 
     /// How long the RX waits for a SYNC before it goes to the other rate, in ms. cameWithTx: because the TX has announced it
@@ -71,6 +85,8 @@ public:
     }
 
 private:
+    static constexpr uint8_t shortLooks = 4;
+
     // The SYNCs go out in slots 1 and 3 of a hop, or 1 if it has only two
     static uint32_t apart(const Rate &rate) { return 2 * rate.interval; }
 

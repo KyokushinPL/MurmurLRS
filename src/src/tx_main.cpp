@@ -79,8 +79,9 @@ static volatile bool onOldRate = false; // the TX is there, or goes there next
 static bool wentBack = false; // the pilot has gone back. So an RX that has missed the changes isn't there, but on the picked rate
 static bool leftOldRate = false; // the TX has been on the picked one and is back, so the RX can be on either of them
 static uint32_t cameEarly_Ms = 0; // the TX has come to this rate so much before its turn, see RateTurns::txLook()
-static uint8_t rateLooks = 0; // how often it has changed between the two since the pick, UINT8_MAX if it has started since then
+static uint8_t rateLooks = 0; // how often it has changed between the two since the pick, see RateTurns::txLook()
 static volatile bool callsRx = false; // some hops go to the sync channel, see CallRx()
+static volatile uint8_t hopsPerCall = RateTurns::hopsPerCall;
 static volatile uint8_t hopsToCall = 0;
 static volatile bool onCallHop = false; // the TX is on the sync channel, although the hop sequence says another one
 #else
@@ -1099,7 +1100,8 @@ static void LoadOldRate()
   onOldRate = oldRate.valid;
   leftOldRate = true; // the RX can already be on the picked one
   wentBack = false;
-  rateLooks = UINT8_MAX;
+  if (oldRate.valid)
+    rateLooks = RateTurns::looksAtStart(get_elrs_rateForTurns(oldRate.rate), get_elrs_rateForTurns(config.GetRate()));
 }
 #endif
 
@@ -1308,7 +1310,7 @@ void ICACHE_RAM_ATTR TXdoneISR()
     {
 #if defined(MURMUR_ENCRYPT)
       const uint8_t place = FHSSptr + 1;
-      hopsToCall = hopsToCall ? hopsToCall - 1 : RateTurns::hopsPerCall - 1;
+      hopsToCall = hopsToCall ? hopsToCall - 1 : hopsPerCall - 1;
       onCallHop = callsRx && hopsToCall == 0;
       if (onCallHop)
         FHSSsetCurrIndex(FHSSgetSequenceCount() - 1); // the sequence starts on the sync channel
@@ -1577,18 +1579,24 @@ static void CheckOldRate()
 }
 
 /***
- * @brief While the TX looks for the RX on two rates, some hops go to the sync channel and have nothing but SYNC
+ * @brief While the TX looks for the RX on two rates, and after its start, some hops go to the sync channel and have nothing but SYNC
  *
  * The RX waits there, and the hop sequence comes by only once in up to 3 s. That is longer than the TX stays on a rate, so
- * the two could miss each other many times. The sync channel is the same for all pilots, so after a minute the calls end.
+ * the two could miss each other many times. So could a TX that has restarted just before it saved a new rate: then only the
+ * RX looks on both. It costs no control, as no RX has the key of a TX that has just started. The sync channel is the same for
+ * all pilots, so after a minute the calls end.
  */
 static void CallRx()
 {
 #if defined(MURMUR_ENCRYPT)
   const uint32_t noAnswerSince = NoAnswerSince_Ms, lastTelemetry = LastTLMpacketRecv_Ms; // the interrupt can change them
   const uint32_t now = millis();
-  callsRx = oldRate.valid && !tlmSinceRateChange && !rxAnswered && (int32_t)(now - lastTelemetry) < 60000 &&
-    (int32_t)(now - noAnswerSince) > (int32_t)(RateTurns::slotsBeforeCalls * ExpressLRS_currAirRate_Modparams->interval / 1000U);
+  // An RX that has answered may be in the middle of a key exchange
+  const uint32_t pause = rxAnswered ? 3000 : RateTurns::slotsBeforeCalls * ExpressLRS_currAirRate_Modparams->interval / 1000U;
+  const bool hasStarted = !MurmurKeyIsShared();
+  hopsPerCall = hasStarted ? RateTurns::hopsPerFirstCall(FHSSgetChannelCount()) : RateTurns::hopsPerCall;
+  callsRx = (oldRate.valid || hasStarted) && !tlmSinceRateChange && (int32_t)(now - lastTelemetry) < 60000 &&
+    (int32_t)(now - noAnswerSince) > (int32_t)pause;
 #endif
 }
 
