@@ -38,6 +38,7 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #include "TXModuleEndpoint.h"
 #include "TXOTAConnector.h"
 #include "TXUSBConnector.h"
+#include "SendingChip.h"
 
 #if defined(PLATFORM_ESP8266)
 #include <user_interface.h>
@@ -120,20 +121,24 @@ LQCALC<100> LqTQly;
 volatile bool busyTransmitting;
 #if defined(MURMUR_ENCRYPT)
 static volatile uint32_t packetsStarted = 0, packetsEnded = 0; // see CheckRadioHangs()
+static volatile uint32_t packetsBlocked = 0; // by LBT, since the last one that went out
+static SendingChip sendingChip;
+static volatile bool oneChipFails = false; // and the other one sends for it
 #endif
+static void afterPacket();
 #if defined(Regulatory_Domain_EU_CE_2400)
 // Set when LBT skips sending a packet, until its deferred TXdone has run. Only the main loop runs it.
 static volatile bool lbtTxDonePending;
 static void LbtSkippedTxDone()
 {
+  // Or the interrupt of the next slot could come in between, and the same hop would be made twice
+  noInterrupts();
   if (lbtTxDonePending)
   {
     lbtTxDonePending = false;
-#if defined(MURMUR_ENCRYPT)
-    packetsEnded = packetsEnded - 1; // TXdoneISR() counts this one, but nothing was sent
-#endif
-    Radio.TXdoneCallback();
+    afterPacket();
   }
+  interrupts();
 }
 #endif
 static volatile bool ModelUpdatePending;
@@ -691,6 +696,39 @@ static void ICACHE_RAM_ATTR hopWithoutPacket()
     FHSSsetCurrIndex(FHSSptr + 1);
 }
 
+#if defined(MURMUR_ENCRYPT)
+// Nothing waits for the end of this packet any more. So make the hop after it here, without SPI traffic
+static void ICACHE_RAM_ATTR dropPacket()
+{
+  if (!busyTransmitting)
+    return;
+#if defined(Regulatory_Domain_EU_CE_2400)
+  lbtTxDonePending = false;
+#endif
+  busyTransmitting = false;
+  hopWithoutPacket();
+}
+
+/***
+ * @brief The next slot is here, but the packet hasn't ended: its radio chip doesn't answer, or LBT has blocked it and the main
+ * loop is late. So go on without TXdoneISR(), with the channel and with telemetry, or everything from here on would be lost
+ */
+static void MURMUR_HANDSHAKE_ATTR packetDidNotEnd()
+{
+#if defined(Regulatory_Domain_EU_CE_2400)
+  lbtTxDonePending = false;
+#endif
+  if (sendingChip.missed())
+  {
+    if (sendingChip.restBegins() && isDualRadio() && AntennaMode() == TX_RADIO_MODE_SWITCH)
+      oneChipFails = true; // if no other chip sends, CheckRadioHangs() sees that nothing goes out
+    Radio.SetTxIdleMode(); // or the SX1280's driver would drop the next packet, too
+    Radio.ClearIrqs();     // if only the interrupt got lost, its line is still up, and another one would never come
+  }
+  afterPacket();
+}
+#endif
+
 void ICACHE_RAM_ATTR SendRCdataToRF()
 {
   // Do not send a stale channels packet to the RX if one has not been received from the handset
@@ -714,12 +752,6 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       return;
     }
   }
-
-#if defined(MURMUR_ENCRYPT)
-  // The packet before hasn't ended, the radio chip didn't answer. So make up for the hop after it
-  if (busyTransmitting && !InBindingMode && OtaNonce % ExpressLRS_currAirRate_Modparams->FHSShopInterval == 0)
-    FHSSsetCurrIndex(FHSSptr + 1);
-#endif
 
   busyTransmitting = true;
 
@@ -858,6 +890,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     case TX_RADIO_MODE_SWITCH:
       static boolean toggle = false;
       transmittingRadio = (toggle ^= true) ? SX12XX_Radio_1 : SX12XX_Radio_2;
+#if defined(MURMUR_ENCRYPT)
+      transmittingRadio = sendingChip.inTurnOf(transmittingRadio);
+#endif
       break;
     default:
       break;
@@ -873,12 +908,18 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
     lbtTxDonePending = true;
     deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, LbtSkippedTxDone);
+#if defined(MURMUR_ENCRYPT)
+    packetsBlocked = packetsBlocked + 1;
+    sendingChip.starts(SX12XX_Radio_NONE);
+#endif
   }
   else
 #endif
   {
 #if defined(MURMUR_ENCRYPT)
     packetsStarted = packetsStarted + 1;
+    packetsBlocked = 0;
+    sendingChip.starts(transmittingRadio);
 #endif
     Radio.TXnb((uint8_t*)&otaPkt, false, (uint8_t*)&otaPkt, transmittingRadio);
   }
@@ -886,6 +927,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
 void ICACHE_RAM_ATTR nonceAdvance()
 {
+#if defined(MURMUR_ENCRYPT)
+  dropPacket();
+#endif
   OtaNonce++;
 #if defined(MURMUR_ENCRYPT)
   extern void MurmurTrackNonce();
@@ -950,6 +994,11 @@ void ICACHE_RAM_ATTR timerCallback()
   {
     switchDiversityAntennas();
   }
+
+#if defined(MURMUR_ENCRYPT)
+  if (busyTransmitting)
+    packetDidNotEnd();
+#endif
 
   // Nonce advances on every timer tick
   if (!InBindingMode)
@@ -1149,12 +1198,39 @@ static void ConfigChangeCommit()
   devicesTriggerEvent(changes);
 }
 
+#if defined(MURMUR_ENCRYPT)
+/***
+ * @brief One of two radio chips fails and the other one sends for it, or LBT has blocked every packet for a while. A chip that
+ * has lost its settings may well say that the channel is busy, and then nothing would be sent any more
+ */
+static bool RadioNeedsSetup(const uint32_t now)
+{
+  if (busyTransmitting)
+    return false; // that packet may be fine
+  if (oneChipFails)
+  {
+    oneChipFails = false;
+    return true;
+  }
+#if defined(Regulatory_Domain_EU_CE_2400)
+  static uint32_t last_Ms;
+  // The band can really be busy. So not too often, and never restart the TX for it
+  if (packetsBlocked > 100000U / ExpressLRS_currAirRate_Modparams->interval && now - last_Ms > 300)
+  {
+    last_Ms = now;
+    return true;
+  }
+#endif
+  return false;
+}
+#endif
+
 /***
  * @brief Help if the packets of the TX don't end any more. Nothing else would, so control would never come back.
  *
- * If one interrupt of the radio chip got lost, its line stays up, and another one never comes. It is enough to clear it.
- * If that doesn't help, the chip has lost settings, so set it up again. The RX notices only a short pause. The last resort
- * is a restart, but not if nothing was sent since the last one: a broken chip would keep the pilot out of the menus.
+ * packetDidNotEnd() helps if only an interrupt got lost. If that isn't enough, the chip has lost its settings, so set it up
+ * again. The RX notices only a short pause. The last resort is a restart, but not if nothing was sent since the last one: a
+ * broken chip would keep the pilot out of the menus.
  */
 static void CheckRadioHangs()
 {
@@ -1164,6 +1240,7 @@ static void CheckRadioHangs()
   const uint32_t now = millis();
   const uint32_t startedNow = packetsStarted;
   const uint32_t endedNow = packetsEnded;
+  bool setup = RadioNeedsSetup(now);
   // After a pause of this loop start anew: the interrupt at the end of a packet may have had to wait as well
   if (endedNow != ended || startedNow == started || now - lastCheck_Ms > 50)
   {
@@ -1172,34 +1249,27 @@ static void CheckRadioHangs()
     ended = endedNow;
     tries = 0;
   }
-  else if (startedNow - started > 1 && now - lastTry_Ms > 50)
+  else if (startedNow - started > 2 && now - lastTry_Ms > 50)
   {
     lastTry_Ms = now;
+    setup = true;
     if (tries < 20)
-    {
       ++tries;
-    }
     else if (endedNow)
-    {
       ESP.restart();
-    }
+  }
+
+  if (setup)
+  {
     noInterrupts();
     commitInProgress = true; // as in CheckConfigChangePending()
-    if (busyTransmitting)
-    {
-      // This packet is over now, so TXdoneISR() won't make the hop after it
-      busyTransmitting = false;
-      hopWithoutPacket();
-    }
-    interrupts();
-    Radio.SetTxIdleMode();
+    dropPacket();
     TelemetryRcvPhase = ttrpTransmitting;
+    Radio.SetTxIdleMode(); // from here on no interrupt of a radio chip disturbs the SPI traffic
+    interrupts();
 #if !defined(RADIO_LR2021)
-    if (tries > 2)
-    {
-      Radio.SetupChips();
-      ConfigRadio(ExpressLRS_currAirRate_Modparams, Radio.IQinverted);
-    }
+    Radio.SetupChips();
+    ConfigRadio(ExpressLRS_currAirRate_Modparams, Radio.IQinverted);
 #endif
     Radio.ClearIrqs();
     commitInProgress = false;
@@ -1291,14 +1361,23 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 
 void ICACHE_RAM_ATTR TXdoneISR()
 {
-#if defined(MURMUR_ENCRYPT)
-  packetsEnded = packetsEnded + 1;
-#endif
   if (!busyTransmitting)
   {
     return; // Already finished transmission and do not call HandleFHSS() a second time, which may hop the frequency!
   }
+#if defined(MURMUR_ENCRYPT)
+  packetsEnded = packetsEnded + 1;
+  sendingChip.ended();
+#endif
+  afterPacket();
+}
 
+/***
+ * @brief The packet of this slot is over. Get ready for the next slot: change the channel if that is due, and listen if it is
+ * a telemetry slot
+ */
+static void ICACHE_RAM_ATTR afterPacket()
+{
   if (connectionState != awaitingModelId)
   {
     const uint8_t modResult = (OtaNonce + 1) % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
