@@ -152,6 +152,7 @@ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
  ***/
 void LR1121Driver::SetupChips()
 {
+    hal.setInFlight(false);
     hal.resetHanging();
 
     //Clear Errors
@@ -209,6 +210,7 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
                           RadioBandMod::Combined _modulation, uint8_t fskSyncWord1, uint8_t fskSyncWord2,
                           SX12XX_Radio_Number_t radioNumber)
 {
+    hal.setInFlight(false);
     PayloadLength = _PayloadLength;
 
     bool isSubGHz = regfreq < 1000000000;
@@ -275,6 +277,7 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
     SetPaConfig(isSubGHz, radioNumber); // Must be called after changing rf modes between subG and 2.4G.  This sets the correct rf amps, and txen pins to be used.
     pwrForceUpdate = true;  // force an update of the output power because the band may have changed, and we need to configure the power for the band.
     CommitOutputPower();
+    hal.setInFlight(true);
 }
 
 void LR1121Driver::ConfigModParamsFSK(uint32_t Bitrate, uint8_t BWF, uint32_t Fdev, SX12XX_Radio_Number_t radioNumber)
@@ -891,6 +894,7 @@ int LR1121Driver::BeginUpdate(const SX12XX_Radio_Number_t radioNumber, const uin
 
     // Reboot to BL mode
     DBGLN("Reboot 1121 to bootloader mode");
+    hal.setInFlight(false);
     uint8_t mode = 3;
     hal.WriteCommand(LR11XX_SYSTEM_REBOOT_OC, &mode, 1, radioNumber);
     while(!hal.WaitOnBusy(radioNumber))

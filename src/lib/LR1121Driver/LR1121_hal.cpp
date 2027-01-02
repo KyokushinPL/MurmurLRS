@@ -82,6 +82,7 @@ void LR1121Hal::enableInterrupts()
 void LR1121Hal::reset(bool bootloader)
 {
     DBGLN("LR1121 Reset");
+    setInFlight(false);
 
     if (GPIO_PIN_RST != UNDEF_PIN)
     {
@@ -196,13 +197,18 @@ bool ICACHE_RAM_ATTR LR1121Hal::WaitOnPin(const int pin, uint8_t &timeouts, uint
     while (digitalRead(pin) != LOW)
     {
 #if defined(MURMUR_ENCRYPT)
-        // A chip that hangs keeps its pin up for good. Don't wait for it on and on, or the other chip is no use either
-        if (timeouts >= HANGS) return false;
+        // A chip that hangs keeps its pin up for good. Don't wait for it on and on. In flight wait only once, because meanwhile
+        // the slots go on, and the other chip would lose the link, too
+        if (timeouts >= (inFlight ? 1 : HANGS))
+        {
+            if (timeouts < HANGS) timeouts++;
+            return false;
+        }
 #endif
         // Use this time to call micros().
         uint32_t now = micros();
         if (startTime == 0) startTime = now;
-        if ((now - startTime) > wtimeoutUS)
+        if ((now - startTime) > (inFlight ? 500U : wtimeoutUS)) // in flight no command takes longer than 0.2 ms
         {
             if (timeouts == 0) since = startTime;
             timeouts++;

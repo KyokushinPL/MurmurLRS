@@ -15,6 +15,12 @@ public:
     void end();
     void reset(bool bootloader = false);
     void resetHanging();
+#if defined(MURMUR_ENCRYPT)
+    /// In flight one of two chips that hangs must not hold up the other one. While they are set up, some commands take their time
+    void setInFlight(bool yes) { inFlight = yes && GPIO_PIN_NSS_2 != UNDEF_PIN; }
+#else
+    void setInFlight(bool) {}
+#endif
 
     void ICACHE_RAM_ATTR WriteCommand(uint16_t opcode, SX12XX_Radio_Number_t radioNumber);
     void ICACHE_RAM_ATTR WriteCommand(uint16_t opcode, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber);
@@ -33,5 +39,6 @@ private:
     static constexpr uint32_t START_US = 300000; // a chip that starts is busy for 230 ms
     uint8_t busyTimeouts[2] = {};
     uint32_t busySince[2] = {};
-    static bool ICACHE_RAM_ATTR WaitOnPin(int pin, uint8_t &timeouts, uint32_t &since);
+    bool inFlight = false;
+    bool ICACHE_RAM_ATTR WaitOnPin(int pin, uint8_t &timeouts, uint32_t &since);
 };

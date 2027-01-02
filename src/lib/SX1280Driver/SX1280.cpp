@@ -111,6 +111,7 @@ bool SX1280Driver::Begin()
  ***/
 void SX1280Driver::SetupChips()
 {
+    hal.setInFlight(false);
     SetMode(SX1280_MODE_STDBY_RC, SX12XX_Radio_All);
     hal.resetHanging();
 
@@ -163,6 +164,7 @@ void SX1280Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
 {
     const uint8_t mode = RadioBandMod::isFLRC(modulation) ? SX1280_PACKET_TYPE_FLRC : SX1280_PACKET_TYPE_LORA;
 
+    hal.setInFlight(false);
     PayloadLength = _PayloadLength;
     IQinverted = InvertIQ;
     packet_mode = mode;
@@ -191,6 +193,7 @@ void SX1280Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
     uint16_t irqMask  = SX1280_IRQ_TX_DONE | SX1280_IRQ_RX_DONE | SX1280_IRQ_SYNCWORD_VALID | SX1280_IRQ_SYNCWORD_ERROR | SX1280_IRQ_CRC_ERROR;
     SetDioIrqParams(irqMask, dio1Mask);
     SetFIFOaddr(SX1280_TX_BUFFER_BASE, SX1280_RX_BUFFER_BASE);
+    hal.setInFlight(true);
 }
 
 /***
