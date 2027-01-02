@@ -11,6 +11,7 @@
 #include "PFD.h"
 #include "PWM.h"
 #include "RateSearch.h"
+#include "SendingChip.h"
 #include "dynpower.h"
 #include "freqTable.h"
 #include "msp.h"
@@ -169,9 +170,7 @@ bool doStartTimer = false;
 
 static bool alreadyTLMresp = false;
 #if defined(MURMUR_ENCRYPT)
-static volatile SX12XX_Radio_Number_t murmurSending;  // the radio chip that sends telemetry, until it says that the packet is out
-static volatile SX12XX_Radio_Number_t murmurCantSend; // the one that didn't say so the last time it sent
-static uint8_t murmurCantSendFor;                     // if that happened twice in a row, the other one sends so many packets for it
+static SendingChip sendingChip; // of the telemetry
 #endif
 // The serial protocol in use before the TX switched us to MAVLink, restored when it switches back
 static eSerialProtocol protocolBeforeMavlink = PROTOCOL_CRSF;
@@ -392,7 +391,7 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 #endif
 
 #if defined(MURMUR_ENCRYPT)
-    murmurCantSend = SX12XX_Radio_NONE; // it has all its settings again
+    sendingChip = SendingChip(); // both have all their settings again
 #endif
 
     Radio.FuzzySNRThreshold = (RFperf->DynpowerSnrThreshUp == DYNPOWER_SNR_THRESH_NONE) ? 0 : (RFperf->DynpowerSnrThreshDn - RFperf->DynpowerSnrThreshUp);
@@ -627,16 +626,12 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         {
             transmittingRadio = Radio.GetStrongestReceivingRadio(); // Pick the radio with best rf connection to the tx.
 #if defined(MURMUR_ENCRYPT)
-            if (murmurCantSendFor > 0 && transmittingRadio == murmurCantSend)
-            {
-                murmurCantSendFor--;
-                transmittingRadio = SX12XX_Radio_All ^ murmurCantSend;
-            }
+            transmittingRadio = sendingChip.inTurnOf(transmittingRadio);
 #endif
         }
     }
 #if defined(MURMUR_ENCRYPT)
-    murmurSending = transmittingRadio;
+    sendingChip.starts(transmittingRadio);
 #endif
 
     // Gemini flips frequencies between radios on the rx side only.  This is to help minimise antenna cross polarization.
@@ -851,16 +846,11 @@ static void ICACHE_RAM_ATTR updateDiversity()
 }
 
 #if defined(MURMUR_ENCRYPT)
-// A telemetry packet always ends before the next slot. If the radio chip hasn't said so by then, it missed a setting, or its
-// interrupt got lost. While it seems to send, no chip listens. So listen again at once, and the second time leave the
-// telemetry to the other chip
+// While a radio chip seems to send telemetry, no chip listens. So if the packet doesn't end, listen again at once
 static void ICACHE_RAM_ATTR murmurCheckSent()
 {
-    if (murmurSending == SX12XX_Radio_NONE)
+    if (!sendingChip.missed())
         return;
-    murmurCantSendFor = murmurSending == murmurCantSend ? UINT8_MAX : 0;
-    murmurCantSend = murmurSending;
-    murmurSending = SX12XX_Radio_NONE;
     Radio.ClearIrqs();
     Radio.RXnb();
 }
@@ -1036,7 +1026,7 @@ static void murmurStopTimer()
         while(hwTimer::running && micros() - lastTock > 250 && PFDloop.getIntEventTime() == lastTock);
         hwTimer::stop();
     }
-    murmurSending = SX12XX_Radio_NONE; // what follows cuts that packet short
+    sendingChip.starts(SX12XX_Radio_NONE); // what follows cuts that packet short
     // An ESP8285 stops its servo outputs after 50ms without this, and a save often follows
     PWM.feedWatchdog();
 }
@@ -1577,9 +1567,7 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 void ICACHE_RAM_ATTR TXdoneISR()
 {
 #if defined(MURMUR_ENCRYPT)
-    if (murmurSending == murmurCantSend)
-        murmurCantSend = SX12XX_Radio_NONE;
-    murmurSending = SX12XX_Radio_NONE;
+    sendingChip.ended();
 #endif
     Radio.RXnb();
     LbtCcaTimerStart();
