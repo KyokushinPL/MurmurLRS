@@ -7,8 +7,7 @@
  * that worked last, but one round through all rates can take half a minute. So look at that rate again in between.
  *
  * At a slow rate one look takes seconds, and longer where other pilots' packets come in. So the next one in between comes
- * after three times as long: then a round takes at most a third longer. That matters when the TX is on another rate. WiFi
- * may start after a minute without a connection, and that ends the search for good.
+ * after three times as long: then a round takes at most a third longer. That matters when the TX is on another rate.
  */
 class RateSearch
 {

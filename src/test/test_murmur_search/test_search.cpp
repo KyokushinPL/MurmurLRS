@@ -331,11 +331,46 @@ void test_a_restarted_TX_soon_calls_an_RX_that_still_hops()
     });
 }
 
+// In wide mode the switches take turns in 16 slots. Calls that always take the same slots would leave out some of them
+void test_every_switch_comes_between_the_calls()
+{
+    const uint32_t calls[] = {RateTurns::hopsPerCall, RateTurns::hopsPerFirstCall(40), RateTurns::hopsPerFirstCall(3)}; // in so many hops
+    for (const unsigned slots : {2, 4}) // per hop
+        for (const uint32_t call : calls)
+            for (unsigned first = 0; first < 16; first += slots)
+            {
+                bool came[8] = {};
+                for (unsigned slot = 0; slot < 32 * call; ++slot)
+                    if (slot / slots % call) // no call in this hop
+                        came[((slot + first & 7) + (slot + first >> 3 & 1)) % 8] = true;
+                for (const bool one : came)
+                    TEST_ASSERT_TRUE(one);
+            }
+}
+
+// A weak signal needs some packets until a SYNC and an answer get through
+void test_a_look_is_long_enough()
+{
+    forAllChanges([](const Turns &t) {
+        for (const auto &rate : t.rate)
+        {
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(1000, RateTurns::look(rate.interval));
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT32(64 * rate.interval, 1000 * RateTurns::look(rate.interval));
+        }
+        for (uint8_t looks = 0; looks < 6; ++looks)
+            for (const bool on : {false, true})
+                TEST_ASSERT_GREATER_OR_EQUAL_UINT32(RateTurns::look(t.rate[on].interval), t.txLook(on, looks));
+    });
+}
+
 void test_announcements_fit_into_a_moment()
 {
     forAllChanges([](const Turns &t) {
         const uint8_t count = RateTurns::announcements(t.rate[0], t.rate[1]);
         TEST_ASSERT_GREATER_OR_EQUAL_UINT8(3, count);
+        // More than 10 only while they fit in 90 ms
+        if (count > 10)
+            TEST_ASSERT_LESS_OR_EQUAL_UINT32(90000, (count - 1) * 2 * t.rate[0].interval);
         if (count > 3)
         {
             TEST_ASSERT_LESS_OR_EQUAL_UINT32(120000, (count - 1) * 2 * t.rate[0].interval);
@@ -358,6 +393,8 @@ int main()
     RUN_TEST(test_the_TX_waits_for_the_RX_when_the_pilot_goes_back);
     RUN_TEST(test_the_TX_finds_the_RX_after_a_restart);
     RUN_TEST(test_a_restarted_TX_soon_calls_an_RX_that_still_hops);
+    RUN_TEST(test_every_switch_comes_between_the_calls);
+    RUN_TEST(test_a_look_is_long_enough);
     RUN_TEST(test_announcements_fit_into_a_moment);
     return UNITY_END();
 }
