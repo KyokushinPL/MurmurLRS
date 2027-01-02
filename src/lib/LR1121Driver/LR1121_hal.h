@@ -16,8 +16,8 @@ public:
     void reset(bool bootloader = false);
     void resetHanging();
 #if defined(MURMUR_ENCRYPT)
-    /// In flight one of two chips that hangs must not hold up the other one. While they are set up, some commands take their time
-    void setInFlight(bool yes) { inFlight = yes && GPIO_PIN_NSS_2 != UNDEF_PIN; }
+    /// In flight a chip that hangs must not hold up the slots. While the chips are set up, some commands take their time
+    void setInFlight(bool yes) { inFlight = yes; }
 #else
     void setInFlight(bool) {}
 #endif

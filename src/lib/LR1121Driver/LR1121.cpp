@@ -277,7 +277,8 @@ void LR1121Driver::Config(uint8_t bw, uint8_t sf, uint8_t cr, uint32_t regfreq,
     SetPaConfig(isSubGHz, radioNumber); // Must be called after changing rf modes between subG and 2.4G.  This sets the correct rf amps, and txen pins to be used.
     pwrForceUpdate = true;  // force an update of the output power because the band may have changed, and we need to configure the power for the band.
     CommitOutputPower();
-    hal.setInFlight(true);
+    // With a TCXO the next command starts the oscillator, and that takes longer than any other command in flight
+    hal.setInFlight(hardware_int(HARDWARE_radio_tcxo) == -1);
 }
 
 void LR1121Driver::ConfigModParamsFSK(uint32_t Bitrate, uint8_t BWF, uint32_t Fdev, SX12XX_Radio_Number_t radioNumber)

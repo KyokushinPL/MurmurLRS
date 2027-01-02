@@ -197,8 +197,8 @@ bool ICACHE_RAM_ATTR LR1121Hal::WaitOnPin(const int pin, uint8_t &timeouts, uint
     while (digitalRead(pin) != LOW)
     {
 #if defined(MURMUR_ENCRYPT)
-        // A chip that hangs keeps its pin up for good. Don't wait for it on and on. In flight wait only once, because meanwhile
-        // the slots go on, and the other chip would lose the link, too
+        // A chip that hangs keeps its pin up for good. Don't wait for it on and on. In flight wait only once, or slots get
+        // lost. Then the link wouldn't go on with the other chip, or with this one when it is back
         if (timeouts >= (inFlight ? 1 : HANGS))
         {
             if (timeouts < HANGS) timeouts++;
