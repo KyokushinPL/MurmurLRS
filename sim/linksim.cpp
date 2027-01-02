@@ -280,6 +280,7 @@ public:
             c.rx_lock_ms = r->rx_lock_ms;
             c.sync_disconnected_ms = r->sync_disconnected_ms;
             c.sync_connected_ms = r->sync_connected_ms;
+            c.sensitivity_dbm = r->sensitivity_dbm;
             c.save_ms = o.save_ms[i];
             c.gemini = su.gemini;
             const uint8_t uid[6] = {0x4d, 0x75, 0x72, 0x6d, 0x75, 0x72};
@@ -301,6 +302,7 @@ public:
                 a.rx_lock_ms = ar->rx_lock_ms;
                 a.sync_disconnected_ms = ar->sync_disconnected_ms;
                 a.sync_connected_ms = ar->sync_connected_ms;
+                a.sensitivity_dbm = ar->sensitivity_dbm;
                 (i == 0 ? tx_ : rx_).api->set_alt_rate(&a);
                 alt_enum_ = ar->enum_rate;
                 alt_size_ = ar->packet_size;

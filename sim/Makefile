@@ -55,6 +55,8 @@ RX_MODEL  += $(shell grep -q CanBindOverTheAir $(SRC)/include/common.h 2>/dev/nu
 
 # Whether receivers with the same phrase have IDs and leave each other telemetry slots
 RX_MODEL  += $(shell grep -q MurmurReceiverId $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_ID)
+# Whether the switches stay over a short loss of the link
+RX_MODEL  += $(shell grep -q OtaForgetSticks $(SRC)/src/rx_main.cpp 2>/dev/null && echo -DSIM_RX_KEEPS_SWITCHES)
 # Handshake packets are checked with the place in the hop sequence
 HOP_CHECK := $(shell grep -q OtaHopIndex $(SRC)/lib/OTA/OTA.h 2>/dev/null && echo -DSIM_HOP_IN_CHECK)
 RX_MODEL  += $(HOP_CHECK)

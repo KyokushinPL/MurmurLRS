@@ -26,6 +26,7 @@ typedef struct {
     uint8_t gemini;             // 1: Gemini (two frequencies), 2: Gemini Xband (900 MHz + 2.4 GHz)
     uint8_t uid[6];
     uint64_t seed;              // simulation-only challenge RNG seed
+    int16_t sensitivity_dbm;    // RFperf RXsensitivity
 } EpConfig;
 
 typedef struct {

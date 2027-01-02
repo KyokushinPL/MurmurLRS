@@ -95,6 +95,7 @@ OldRate config_old_rate, saved_old_rate; // config.GetOldRate(), and the one in 
 bool on_old_rate;                 // onOldRate
 bool left_old_rate;               // leftOldRate
 bool went_back;                   // wentBack
+enum { no_try, try_due, try_runs } one_try; // oneTry
 uint32_t came_early;              // cameEarly_Ms
 uint8_t rate_looks;               // rateLooks
 bool calls_rx;                    // callsRx
@@ -151,6 +152,7 @@ uint32_t got_connection_ms;       // GotConnectionMillis
 uint32_t alt_since;               // murmurAltSince
 uint8_t seen_rate;                // murmurSeenRate
 bool came_with_tx;                // murmurCameWithTx
+bool peeks;                       // murmurPeeks
 bool counting_boots;              // config.GetPowerOnCounter() != 0: from boot to the first SYNC, or 2 s
 uint32_t boot_ms;
 bool save_pending;                // config.IsModified()
@@ -364,9 +366,10 @@ void packet_rate_will_change(uint8_t rate)
 {
     const uint8_t left = old_rate.rate;
     const uint32_t look = left != kNoRate && !tlm_since_rate_change ? turn_time() : 0;
-    const bool never_left = on_old_rate && !left_old_rate;
+    const bool never_left = (on_old_rate && !left_old_rate) || (one_try == try_runs && state != connected);
     const bool stays_here = rate == cfg.rate_enum && wanted_rate() != rate && state == connected;
     on_old_rate = false;
+    one_try = no_try;
     if (never_left && rate == old_rate.rate) {
         old_rate.rate = kNoRate;
         save_old_rate();
@@ -381,6 +384,9 @@ void packet_rate_will_change(uint8_t rate)
     old_rate.announced = state == connected;
     if (!old_rate.announced) {
         on_old_rate = rate != cfg.rate_enum;
+        const int16_t sens = rate == cfg.rate_enum ? cfg.sensitivity_dbm : alt.sensitivity_dbm;
+        const int16_t old_sens = old_rate.rate == cfg.rate_enum ? cfg.sensitivity_dbm : alt.sensitivity_dbm;
+        if (on_old_rate && !left_old_rate && MurmurKeyIsShared && MurmurKeyIsShared() && sens < old_sens) one_try = try_due;
         save_old_rate();
     } else if (stays_here) {
         on_old_rate = true;
@@ -388,7 +394,7 @@ void packet_rate_will_change(uint8_t rate)
         save_old_rate();
     }
     const uint8_t next = on_old_rate ? old_rate.rate : rate;
-    if (!look) {
+    if (!look || one_try == try_due) {
         came_early = 0;
         rate_looks = 0;
     } else if (next != cfg.rate_enum) {
@@ -408,13 +414,15 @@ void check_old_rate()
             rate_unsaved = true;
         }
         on_old_rate = false;
+        one_try = no_try;
         old_rate.rate = kNoRate;
         save_old_rate();
         return;
     }
     if (!is_here) {
-        if (on_old_rate && !left_old_rate && MurmurKeyIsShared && MurmurKeyIsShared()) return;
-        uint32_t look = turn_time();
+        const bool waits_here = on_old_rate && !left_old_rate && MurmurKeyIsShared && MurmurKeyIsShared();
+        if (waits_here && one_try != try_due) return;
+        uint32_t look = waits_here ? 0 : turn_time();
         if (rx_answered) look = std::max<uint32_t>(look, 3000);
         if (now_ms - no_answer_since <= look) return;
     }
@@ -425,7 +433,8 @@ void check_old_rate()
     old_rate.announced = old_rate.announced || is_here;
     save_old_rate();
     on_old_rate = !on_old_rate;
-    left_old_rate = left_old_rate || on_old_rate;
+    left_old_rate = (left_old_rate || on_old_rate) && one_try != try_runs;
+    one_try = one_try == try_due && !is_here ? try_runs : no_try;
     announce_rate();
 }
 
@@ -596,6 +605,10 @@ void tentative_connection()
 {
     state = tentative;
     tentative_ms = now_ms;
+#if defined(SIM_RX_KEEPS_SWITCHES)
+    if (now_ms - last_valid_ms < 5000) OtaForgetSticks(ChannelData, CRSF_NUM_CHANNELS);
+    else
+#endif
     ChannelDataReset();
     OtaResetChannelDataComplete();
     timer_running = true;
@@ -749,10 +762,14 @@ void rx_loop()
             ? cycle_ms + cfg.sync_disconnected_ms : std::max<uint32_t>(4 * cycle_ms, SIM_RX_MIN_RATE_WAIT);
 #if defined(SIM_RX_RATE_TURNS)
         if (!alt_is_old) wait = RateTurns::rxLook(for_turns(cfg), for_turns(alt), came_with_tx);
+        else if (peeks && cfg.rate_enum != locked_rate) wait = 50 + 3 * RateTurns::hopsPerCall * cfg.hop_interval * cfg.interval_us / 1000;
 #endif
         if (cfg.rate_enum != seen_rate) {
+#if defined(SIM_RX_RATE_TURNS)
+            peeks = seen_rate == UINT8_MAX && cfg.rate_enum == locked_rate && rate_moved && alt_is_old;
+#endif
             seen_rate = cfg.rate_enum;
-            alt_since = now_ms;
+            alt_since = peeks ? now_ms - wait - 1 : now_ms;
             if (cfg.rate_enum != locked_rate) {
                 rate_moved = true;
                 alt_is_old = false;
@@ -761,6 +778,7 @@ void rx_loop()
         } else if (rate_moved && now_ms - alt_since > wait) {
             alt_since = last_sync_ms = now_ms;
             came_with_tx = false;
+            peeks = peeks && cfg.rate_enum == locked_rate;
             apply_alt_rate();
             seen_rate = cfg.rate_enum;
             lq_reset();
@@ -812,6 +830,7 @@ void boot(uint32_t t)
     old_rate = config_old_rate = saved_old_rate; // LoadOldRate()
     on_old_rate = old_rate.rate != kNoRate;
     left_old_rate = true;
+    one_try = no_try;
     went_back = false;
     came_early = 0;
     rate_looks = RateTurns::looksAtStart(for_turns(cfg), for_turns(alt));
