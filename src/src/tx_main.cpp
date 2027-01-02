@@ -1450,6 +1450,8 @@ void PacketRateWillChange(uint8_t newRate)
   const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
   const uint32_t lookTime = left.valid && !tlmSinceRateChange && current ? TurnTime() : 0; // 0: it isn't looking for the RX
   const bool neverLeft = onOldRate && !leftOldRate;
+  // The TX has just announced another rate, and now the pilot wants to stay
+  const bool staysHere = current && newRate == current->index && WantedRate() != newRate && connectionState == connected;
   onOldRate = false;
   if (neverLeft && newRate == oldRate.rate)
   {
@@ -1461,7 +1463,7 @@ void PacketRateWillChange(uint8_t newRate)
     return;
   }
   const bool goesBack = oldRate.valid && newRate == oldRate.rate;
-  if (!oldRate.valid || goesBack || wentBack)
+  if (!oldRate.valid || goesBack || wentBack || staysHere)
   {
     oldRate.rate = config.GetRate();
     oldRate.switchMode = config.GetSwitchMode();
@@ -1479,6 +1481,13 @@ void PacketRateWillChange(uint8_t newRate)
   if (!oldRate.announced)
   {
     onOldRate = !current || newRate != current->index;
+    config.SetOldRate(oldRate);
+  }
+  else if (staysHere)
+  {
+    // The RX may have gone already. So the TX goes as well, and then comes back with the RX
+    onOldRate = true;
+    oldRate.announced = false;
     config.SetOldRate(oldRate);
   }
 
