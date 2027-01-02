@@ -98,6 +98,7 @@ bool went_back;                   // wentBack
 uint32_t came_early;              // cameEarly_Ms
 uint8_t rate_looks;               // rateLooks
 bool calls_rx;                    // callsRx
+uint8_t hops_per_call = 5;        // hopsPerCall
 uint8_t hops_to_call;             // hopsToCall
 bool on_call_hop;                 // onCallHop
 uint8_t config_rate;              // config.GetRate(), saved_rate is the one in flash
@@ -241,7 +242,7 @@ void nonce_advance()
     if (OtaNonce % cfg.hop_interval == 0) {
         fhss_index = (fhss_index + 1) % fhss_seq_len;
 #if defined(SIM_TX) && defined(SIM_TX_RATE_TURNS)
-        hops_to_call = hops_to_call ? hops_to_call - 1 : RateTurns::hopsPerCall - 1;
+        hops_to_call = hops_to_call ? hops_to_call - 1 : hops_per_call - 1;
         on_call_hop = calls_rx && hops_to_call == 0;
 #endif
     }
@@ -364,6 +365,7 @@ void packet_rate_will_change(uint8_t rate)
     const uint8_t left = old_rate.rate;
     const uint32_t look = left != kNoRate && !tlm_since_rate_change ? turn_time() : 0;
     const bool never_left = on_old_rate && !left_old_rate;
+    const bool stays_here = rate == cfg.rate_enum && wanted_rate() != rate && state == connected;
     on_old_rate = false;
     if (never_left && rate == old_rate.rate) {
         old_rate.rate = kNoRate;
@@ -371,7 +373,7 @@ void packet_rate_will_change(uint8_t rate)
         return;
     }
     const bool goes_back = rate == old_rate.rate;
-    if (old_rate.rate == kNoRate || goes_back || went_back) {
+    if (old_rate.rate == kNoRate || goes_back || went_back || stays_here) {
         left_old_rate = old_rate.rate != kNoRate;
         old_rate.rate = config_rate;
     }
@@ -379,6 +381,10 @@ void packet_rate_will_change(uint8_t rate)
     old_rate.announced = state == connected;
     if (!old_rate.announced) {
         on_old_rate = rate != cfg.rate_enum;
+        save_old_rate();
+    } else if (stays_here) {
+        on_old_rate = true;
+        old_rate.announced = false;
         save_old_rate();
     }
     const uint8_t next = on_old_rate ? old_rate.rate : rate;
@@ -426,8 +432,11 @@ void check_old_rate()
 // tx_main.cpp CallRx()
 void call_rx()
 {
-    calls_rx = old_rate.rate != kNoRate && !tlm_since_rate_change && !rx_answered && now_ms - (last_tlm_ms ? last_tlm_ms : uart_connected_ms) < 60000 &&
-        now_ms - no_answer_since > RateTurns::slotsBeforeCalls * cfg.interval_us / 1000;
+    const uint32_t pause = rx_answered ? 3000 : RateTurns::slotsBeforeCalls * cfg.interval_us / 1000;
+    const bool has_started = MurmurKeyIsShared && !MurmurKeyIsShared();
+    hops_per_call = has_started ? RateTurns::hopsPerFirstCall(cfg.fhss_channels) : RateTurns::hopsPerCall;
+    calls_rx = (old_rate.rate != kNoRate || has_started) && !tlm_since_rate_change && now_ms - (last_tlm_ms ? last_tlm_ms : uart_connected_ms) < 60000 &&
+        now_ms - no_answer_since > pause;
 }
 #endif
 
@@ -805,7 +814,7 @@ void boot(uint32_t t)
     left_old_rate = true;
     went_back = false;
     came_early = 0;
-    rate_looks = UINT8_MAX;
+    rate_looks = RateTurns::looksAtStart(for_turns(cfg), for_turns(alt));
     calls_rx = on_call_hop = false;
     config_rate = saved_rate;
     if (cfg.rate_enum != wanted_rate()) apply_alt_rate();
