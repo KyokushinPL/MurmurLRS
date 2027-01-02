@@ -1236,18 +1236,24 @@ static bool RadioNeedsSetup(const uint32_t now)
  * @brief Help if the packets of the TX don't end any more. Nothing else would, so control would never come back.
  *
  * packetDidNotEnd() helps if only an interrupt got lost. If that isn't enough, the chip has lost its settings, so set it up
- * again. The RX notices only a short pause. The last resort is a restart, but not if nothing was sent since the last one: a
- * broken chip would keep the pilot out of the menus.
+ * again. The RX notices only a short pause. After half a second of that reset the chip first. The last resort is a restart, but
+ * it costs the key, and then the RX has to answer before there is control. Don't restart if nothing was sent since the last
+ * time: a broken chip would keep the pilot out of the menus.
  */
 static void CheckRadioHangs()
 {
 #if defined(MURMUR_ENCRYPT)
+#if defined(RADIO_LR2021)
+  constexpr uint8_t lastTry = 20; // only the restart helps
+#else
+  constexpr uint8_t lastTry = 60;
+#endif
   static uint32_t started, ended, lastTry_Ms, lastCheck_Ms;
   static uint8_t tries;
   const uint32_t now = millis();
   const uint32_t startedNow = packetsStarted;
   const uint32_t endedNow = packetsEnded;
-  bool setup = RadioNeedsSetup(now);
+  bool setup = RadioNeedsSetup(now), reset = false;
   // After a pause of this loop start anew: the interrupt at the end of a packet may have had to wait as well
   if (endedNow != ended || startedNow == started || now - lastCheck_Ms > 50)
   {
@@ -1260,9 +1266,8 @@ static void CheckRadioHangs()
   {
     lastTry_Ms = now;
     setup = true;
-    if (tries < 20)
-      ++tries;
-    else if (endedNow)
+    reset = ++tries % 20 == 10;
+    if (tries == lastTry && endedNow)
       ESP.restart();
   }
 
@@ -1275,7 +1280,7 @@ static void CheckRadioHangs()
     Radio.SetTxIdleMode(); // from here on no interrupt of a radio chip disturbs the SPI traffic
     interrupts();
 #if !defined(RADIO_LR2021)
-    Radio.SetupChips();
+    Radio.SetupChips(reset);
     ConfigRadio(ExpressLRS_currAirRate_Modparams, Radio.IQinverted);
 #endif
     Radio.ClearIrqs();

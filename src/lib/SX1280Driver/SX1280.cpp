@@ -109,11 +109,11 @@ bool SX1280Driver::Begin()
 /***
  * @brief: What a chip forgets when it is reset, except what Config() sets
  ***/
-void SX1280Driver::SetupChips()
+void SX1280Driver::SetupChips(const bool reset)
 {
     hal.setInFlight(false);
     SetMode(SX1280_MODE_STDBY_RC, SX12XX_Radio_All);
-    hal.resetHanging();
+    hal.resetHanging(reset);
 
     hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_1) | 0xC0), SX12XX_Radio_1);   //default is low power mode, switch to high sensitivity instead
     if (GPIO_PIN_NSS_2 != UNDEF_PIN)

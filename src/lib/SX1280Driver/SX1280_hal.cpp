@@ -135,15 +135,20 @@ bool SX1280Hal::answers(SX12XX_Radio_Number_t radioNumber)
 /**
  * @brief Only a reset brings back a chip that hangs. But one that has just lost its supply starts by itself, so wait for that
  * first. After the reset the chip doesn't listen for a while, so set it up later.
+ * @param anyway also a chip that seems to be ready
  */
-void SX1280Hal::resetHanging()
+void SX1280Hal::resetHanging(const bool anyway)
 {
     WaitOnBusy(SX12XX_Radio_All); // it may be back by now
     const uint32_t now = micros();
-    // Without a BUSY pin, a chip that hangs doesn't answer
-    bool first = now - busySince[0] > START_US && (GPIO_PIN_BUSY != UNDEF_PIN ? busyTimeouts[0] >= HANGS : !answers(SX12XX_Radio_1));
-    bool second = GPIO_PIN_NSS_2 != UNDEF_PIN && now - busySince[1] > START_US &&
-        (GPIO_PIN_BUSY_2 != UNDEF_PIN ? busyTimeouts[1] >= HANGS : !answers(SX12XX_Radio_2));
+    const auto hangs = [&](const uint8_t chip, const int busyPin, const SX12XX_Radio_Number_t radio) {
+        if (anyway && busyTimeouts[chip] == 0)
+            return true;
+        // Without a BUSY pin, a chip that hangs doesn't answer
+        return now - busySince[chip] > START_US && (busyPin != UNDEF_PIN ? busyTimeouts[chip] >= HANGS : !answers(radio));
+    };
+    bool first = hangs(0, GPIO_PIN_BUSY, SX12XX_Radio_1);
+    bool second = GPIO_PIN_NSS_2 != UNDEF_PIN && hangs(1, GPIO_PIN_BUSY_2, SX12XX_Radio_2);
     if (GPIO_PIN_RST_2 == UNDEF_PIN)
     {
         // The same pin for both: leave the other one alone if it works

@@ -14,7 +14,7 @@ public:
     void enableInterrupts();
     void end();
     void reset(bool bootloader = false);
-    void resetHanging();
+    void resetHanging(bool anyway);
 #if defined(MURMUR_ENCRYPT)
     /// In flight a chip that hangs must not hold up the slots. While the chips are set up, some commands take their time
     void setInFlight(bool yes) { inFlight = yes; }

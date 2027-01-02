@@ -127,13 +127,17 @@ void LR1121Hal::reset(bool bootloader)
 /**
  * @brief Only a reset brings back a chip that hangs. But one that has just lost its supply starts by itself, so wait for that
  * first. After the reset the chip doesn't listen for a while, so set it up later.
+ * @param anyway also a chip that seems to be ready
  */
-void LR1121Hal::resetHanging()
+void LR1121Hal::resetHanging(const bool anyway)
 {
     WaitOnBusy(SX12XX_Radio_All); // it may be back by now
     const uint32_t now = micros();
-    bool first = busyTimeouts[0] >= HANGS && now - busySince[0] > START_US;
-    bool second = GPIO_PIN_BUSY_2 != UNDEF_PIN && busyTimeouts[1] >= HANGS && now - busySince[1] > START_US;
+    const auto hangs = [&](const uint8_t chip) {
+        return busyTimeouts[chip] ? busyTimeouts[chip] >= HANGS && now - busySince[chip] > START_US : anyway;
+    };
+    bool first = hangs(0);
+    bool second = GPIO_PIN_BUSY_2 != UNDEF_PIN && hangs(1);
     if (GPIO_PIN_RST_2 == UNDEF_PIN)
     {
         // The same pin for both: leave the other one alone if it works

@@ -39,7 +39,7 @@ public:
     void end();
     void reset();
     bool answers(SX12XX_Radio_Number_t radioNumber);
-    void resetHanging();
+    void resetHanging(bool anyway);
 #if defined(MURMUR_ENCRYPT)
     /// In flight a chip that hangs must not hold up the slots. While the chips are set up, some commands take their time
     void setInFlight(bool yes) { inFlight = yes; }

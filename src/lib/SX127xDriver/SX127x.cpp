@@ -158,8 +158,10 @@ void SX127xDriver::startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber)
  * @brief: What a chip forgets when it is reset, except what Config() sets. Config() leaves out what it thinks is unchanged,
  * so make it set everything
  ***/
-void SX127xDriver::SetupChips()
+void SX127xDriver::SetupChips(const bool reset)
 {
+  if (reset)
+    hal.reset();
   currBW = (SX127x_Bandwidth)0xFF;
   currSF = (SX127x_SpreadingFactor)0xFF;
   currPreambleLen = 0;
