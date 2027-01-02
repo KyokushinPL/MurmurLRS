@@ -592,6 +592,58 @@ static void checkSwitch(uint8_t slot)
     TEST_ASSERT_EQUAL_UINT8(3, linkStats.uplink_TX_Power);
 }
 
+// At a slow rate the switches take up to a second to come round. After a short loss the sticks go on with the last ones
+void test_switches_outlast_a_short_loss()
+{
+    struct { uint8_t size; OtaSwitchMode_e mode; uint8_t channels, packets; } const modes[] = {
+        {OTA4_PACKET_SIZE, smWideOr8ch, 12, 16}, {OTA4_PACKET_SIZE, smHybridOr16ch, 12, 16},
+        {OTA8_PACKET_SIZE, smWideOr8ch, 8, 1}, {OTA8_PACKET_SIZE, sm12ch, 12, 2}, {OTA8_PACKET_SIZE, smHybridOr16ch, 16, 2}};
+    for (const auto &m : modes) {
+        initSession(false);
+        uint32_t sent[CRSF_NUM_CHANNELS], got[CRSF_NUM_CHANNELS], before[CRSF_NUM_CHANNELS];
+        for (unsigned i = 0; i < CRSF_NUM_CHANNELS; ++i) { sent[i] = CRSF_CHANNEL_VALUE_1000 + 90 * i; got[i] = CRSF_CHANNEL_VALUE_UNSET; }
+        OtaUpdateSerializers(m.mode, m.size);
+        OtaResetChannelDataComplete();
+        OtaNonce = 1;
+        const auto packet = [&] {
+            OTA_Packet_s p{};
+            ++OtaNonce;
+            OtaPackChannelData(&p, sent, false);
+            OtaUnpackChannelData(&p, got);
+        };
+        for (unsigned i = 0; i < m.packets; ++i) packet();
+        TEST_ASSERT_TRUE(OtaIsChannelDataComplete(got));
+        for (uint8_t i = 0; i < m.channels; ++i) TEST_ASSERT_NOT_EQUAL(CRSF_CHANNEL_VALUE_UNSET, got[i]);
+
+        std::memcpy(before, got, sizeof(got));
+        OtaUpdateSerializers(m.mode, m.size); // as SetRFLinkRate() does
+        OtaForgetSticks(got, CRSF_NUM_CHANNELS);
+        OtaResetChannelDataComplete();
+        TEST_ASSERT_FALSE(OtaIsChannelDataComplete(got));
+        for (unsigned i = 0; i < 4; ++i) { TEST_ASSERT_EQUAL_UINT32(CRSF_CHANNEL_VALUE_UNSET, got[i]); sent[i] += 400; }
+
+        // The first stick packet is enough. In 16 channel mode every other one has the sticks
+        for (unsigned i = 0; i < 2 && !OtaIsChannelDataComplete(got); ++i) packet();
+        TEST_ASSERT_TRUE(OtaIsChannelDataComplete(got));
+        for (unsigned i = 0; i < 4; ++i) TEST_ASSERT_UINT32_WITHIN(25, sent[i], got[i]);
+        for (unsigned i = 5; i < m.channels && OtaIsChannelInCurrentMode(i); ++i) TEST_ASSERT_UINT32_WITHIN(25, before[i], got[i]);
+    }
+}
+
+// A mode with fewer channels must not go on with the last values of the others for good
+void test_channels_that_no_longer_come_are_forgotten()
+{
+    uint32_t got[CRSF_NUM_CHANNELS];
+    for (auto &channel : got) channel = CRSF_CHANNEL_VALUE_1000;
+    OtaUpdateSerializers(smHybridOr16ch, OTA8_PACKET_SIZE);
+    OtaForgetSticks(got, CRSF_NUM_CHANNELS);
+    for (unsigned i = 4; i < CRSF_NUM_CHANNELS; ++i) TEST_ASSERT_EQUAL_UINT32(CRSF_CHANNEL_VALUE_1000, got[i]);
+    OtaUpdateSerializers(smHybridOr16ch, OTA4_PACKET_SIZE);
+    OtaForgetSticks(got, CRSF_NUM_CHANNELS);
+    for (unsigned i = 0; i < CRSF_NUM_CHANNELS; ++i)
+        TEST_ASSERT_EQUAL_UINT32((i >= 4 && i < 12) || i == 13 ? CRSF_CHANNEL_VALUE_1000 : CRSF_CHANNEL_VALUE_UNSET, got[i]);
+}
+
 void test_learned_nonce_offset_remains_fast_across_wrap()
 {
     for (uint8_t size : {OTA4_PACKET_SIZE, OTA8_PACKET_SIZE}) {
@@ -1611,6 +1663,8 @@ int main()
     RUN_TEST(test_failed_validation_has_fixed_crypto_budget);
     RUN_TEST(test_acquisition_revisits_epochs_after_nonce_phase_recovers);
     RUN_TEST(test_learned_nonce_offset_remains_fast_across_wrap);
+    RUN_TEST(test_switches_outlast_a_short_loss);
+    RUN_TEST(test_channels_that_no_longer_come_are_forgotten);
     RUN_TEST(test_disconnect_resets_preserve_cooperative_search_progress);
     RUN_TEST(test_handshake_packet_needs_the_same_place_in_the_hop_sequence);
 #if defined(MURMUR_LINK_DIAGNOSTICS)

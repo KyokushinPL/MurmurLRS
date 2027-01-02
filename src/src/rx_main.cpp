@@ -1096,7 +1096,12 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
     PFDloop.reset();
     setConnectionState(tentative);
     connectionHasModelMatch = false;
-    ChannelDataReset();
+#if defined(MURMUR_ENCRYPT)
+    if (now - LastValidPacket < 5000)
+        OtaForgetSticks(ChannelData, CRSF_NUM_CHANNELS);
+    else
+#endif
+        ChannelDataReset();
     OtaResetChannelDataComplete();
     RXtimerState = tim_disconnected;
     DBGLN("tentative conn");

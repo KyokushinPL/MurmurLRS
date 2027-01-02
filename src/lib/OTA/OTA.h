@@ -209,6 +209,9 @@ void OtaResetChannelDataComplete();
 bool OtaIsChannelDataComplete(uint32_t const *channelData);
 // True if the current packet mode carries this 0-based channel
 bool OtaIsChannelInCurrentMode(uint8_t channel);
+#if defined(MURMUR_ENCRYPT)
+void OtaForgetSticks(uint32_t *channelData, uint8_t count);
+#endif
 #endif
 
 void OtaPackAirportData(OTA_Packet_s * const otaPktPtr, FIFO<AP_MAX_BUF_LEN> *inputBuffer);

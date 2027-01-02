@@ -1258,6 +1258,22 @@ bool OtaIsChannelInCurrentMode(uint8_t channel)
     return channel < OtaNumChannels || channel == 13;
 }
 
+#if defined(MURMUR_ENCRYPT)
+/**
+ * @brief Keep the switches over a short loss of the link, but not the sticks nor what the current packet mode doesn't carry
+ * In most modes the switches take turns. At a slow packet rate it's a second until all of them have come again, and the sticks
+ * don't have to wait for that.
+ */
+void OtaForgetSticks(uint32_t *channelData, uint8_t count)
+{
+    for (uint8_t ch = 0; ch < count; ++ch)
+    {
+        if (ch < 4 || !OtaIsChannelInCurrentMode(ch))
+            channelData[ch] = CRSF_CHANNEL_VALUE_UNSET;
+    }
+}
+#endif
+
 bool ICACHE_RAM_ATTR OtaIsChannelDataComplete(uint32_t const *channelData)
 {
 #if defined(DEBUG_RCVR_LINKSTATS)
