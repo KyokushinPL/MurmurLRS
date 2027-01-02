@@ -15,3 +15,5 @@
 
 void setupTargetCommon();
 void checkRebootTime(unsigned long now);
+bool startRadio(unsigned tries);
+void checkRadioFailed(unsigned long now);

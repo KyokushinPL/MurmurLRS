@@ -1,6 +1,8 @@
 #include "targets.h"
 #include "common.h"
 #include "config.h"
+#include "FHSS.h"
+#include "devWIFI.h"
 #include "logging.h"
 
 #include <functional>
@@ -115,6 +117,41 @@ void checkRebootTime(unsigned long now)
     if (rebootTime_Ms != 0 && !config.IsModified() && now > rebootTime_Ms ) {
         ESP.restart();
     }
+}
+
+/**
+ * @brief Start the radio chips, the frequency must be set before
+ */
+bool startRadio(unsigned tries)
+{
+    for (; tries; --tries)
+    {
+#if defined(RADIO_LR1121)
+        if (Radio.Begin(FHSSgetMinimumFreq(), FHSSgetMaximumFreq()))
+#elif defined(RADIO_LR2021)
+        if (Radio.Begin(FHSSconfig->freq_center, FHSSconfigDualBand->freq_center))
+#else
+        if (Radio.Begin())
+#endif
+            return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Call from the main thread. If a radio chip didn't answer in setup(), go on trying, because nobody can restart this
+ * end in flight. But leave the chip alone when somebody uses the WiFi, as it can get new firmware that way.
+ */
+void checkRadioFailed(unsigned long now)
+{
+#if defined(MURMUR_ENCRYPT)
+    static unsigned long lastTry_Ms = 0;
+    if (connectionState != radioFailed || now - lastTry_Ms < 1000 || wifiHasUser())
+        return;
+    if (startRadio(1))
+        ESP.restart();
+    lastTry_Ms = millis();
+#endif
 }
 #if defined(PLATFORM_ESP32) && !defined(DEBUG_LOG)
 #include <esp_log.h>

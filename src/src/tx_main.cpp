@@ -2212,19 +2212,7 @@ void setup()
     #else
     if (GPIO_PIN_SCK != UNDEF_PIN)
     {
-      for (uint8_t i = 0; i < radioBeginTries && !init_success; i++)
-      {
-#if defined(RADIO_SX127X)
-        //Radio.currSyncWord = UID[3];
-        init_success = Radio.Begin();
-#elif defined(RADIO_SX128X)
-        init_success = Radio.Begin();
-#elif defined(RADIO_LR1121)
-        init_success = Radio.Begin(FHSSgetMinimumFreq(), FHSSgetMaximumFreq());
-#elif defined(RADIO_LR2021)
-        init_success = Radio.Begin(FHSSconfig->freq_center, FHSSconfigDualBand->freq_center);
-#endif
-      }
+      init_success = startRadio(radioBeginTries);
     }
     else
     {
@@ -2302,6 +2290,7 @@ void loop()
   // Not a device because it must be run on the loop core
   checkBackpackUpdate();
   checkRebootTime(now);
+  checkRadioFailed(now);
 
   executeDeferredFunction(micros());
 

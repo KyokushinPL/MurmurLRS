@@ -1963,20 +1963,7 @@ static void setupRadio()
     ChannelDataReset();
 
     Radio.currFreq = FHSSgetInitialFreq();
-    bool init_success = false;
-    for (uint8_t i = 0; i < radioBeginTries && !init_success; i++)
-    {
-#if defined(RADIO_SX127X)
-        //Radio.currSyncWord = UID[3];
-        init_success = Radio.Begin();
-#elif defined(RADIO_SX128X)
-        init_success = Radio.Begin();
-#elif defined(RADIO_LR1121)
-        init_success = Radio.Begin(FHSSgetMinimumFreq(), FHSSgetMaximumFreq());
-#elif defined(RADIO_LR2021)
-        init_success = Radio.Begin(FHSSconfig->freq_center, FHSSconfigDualBand->freq_center);
-#endif
-    }
+    const bool init_success = startRadio(radioBeginTries);
     POWERMGNT::init();
     if (!init_success)
     {
@@ -2697,6 +2684,7 @@ void loop()
     handleSerialIO();
 
     checkRebootTime(now);
+    checkRadioFailed(now);
 
     CheckConfigChangePending();
     executeDeferredFunction(micros());

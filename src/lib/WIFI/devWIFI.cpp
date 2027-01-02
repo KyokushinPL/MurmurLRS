@@ -107,6 +107,12 @@ static uint32_t totalSize;
 
 static const char VERSION[] = {LATEST_VERSION, 0};
 
+// Is somebody connected to the access point, or is this device in somebody's network?
+bool wifiHasUser()
+{
+  return wifiStarted && (WiFi.softAPgetStationNum() > 0 || WiFi.isConnected());
+}
+
 // Stop the radio and enter the wifiUpdate state, which also starts WiFi. Anything
 // that uses the radio from a web handler must call this first, as on an RX the link
 // may still be running. On a TX the radio is always stopped before WiFi starts.
