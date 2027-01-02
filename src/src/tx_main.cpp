@@ -430,7 +430,14 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
   return true;
 }
 
-expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
+// What only a SYNC needs
+#if defined(MURMUR_ENCRYPT)
+#define SYNC_ATTR MURMUR_HANDSHAKE_ATTR
+#else
+#define SYNC_ATTR ICACHE_RAM_ATTR
+#endif
+
+expresslrs_tlm_ratio_e SYNC_ATTR UpdateTlmRatioEffective()
 {
   expresslrs_tlm_ratio_e ratioConfigured = (expresslrs_tlm_ratio_e)config.GetTlm();
   // default is suggested rate for TLM_RATIO_STD/TLM_RATIO_DISARMED
@@ -526,7 +533,7 @@ static uint8_t ICACHE_RAM_ATTR WantedSwitchMode()
   return config.GetSwitchMode();
 }
 
-void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
+void SYNC_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
 {
   const uint8_t Index = (syncSpamCounter) ? WantedRate() : ExpressLRS_currAirRate_Modparams->index;
   const uint8_t SwitchEncMode = WantedSwitchMode();

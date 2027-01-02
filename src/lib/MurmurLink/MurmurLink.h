@@ -3,9 +3,9 @@
 #include "targets.h"
 #include "MurmurSession.h"
 
-// For what interrupts call only when a handshake frame comes in or goes out. The ESP32 TX has hardly any instruction
-// RAM left, so there it is in flash, like the cipher. That is safe: the interrupts are off while flash is being
-// written, because they are registered without ESP_INTR_FLAG_IRAM.
+// For what interrupts call only now and then: for a handshake frame, a SYNC or a packet that didn't end. The ESP32 TX has
+// hardly any instruction RAM left, so there it is in flash, like the cipher. That is safe: the interrupts are off while
+// flash is being written, because they are registered without ESP_INTR_FLAG_IRAM.
 #if defined(TARGET_TX) && defined(PLATFORM_ESP32)
 #define MURMUR_HANDSHAKE_ATTR
 #else
