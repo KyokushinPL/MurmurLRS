@@ -78,6 +78,7 @@ static old_rate_t oldRate = {}; // valid until the RX has answered on the picked
 static volatile bool onOldRate = false; // the TX is there, or goes there next
 static bool wentBack = false; // the pilot has gone back. So an RX that has missed the changes isn't there, but on the picked rate
 static bool leftOldRate = false; // the TX has been on the picked one and is back, so the RX can be on either of them
+static enum { noTry, tryDue, tryRuns } oneTry = noTry; // of a rate that was picked without telemetry, see CheckOldRate()
 static uint32_t cameEarly_Ms = 0; // the TX has come to this rate so much before its turn, see RateTurns::txLook()
 static uint8_t rateLooks = 0; // how often it has changed between the two since the pick, see RateTurns::txLook()
 static volatile bool callsRx = false; // some hops go to the sync channel, see CallRx()
@@ -1099,6 +1100,7 @@ static void LoadOldRate()
   oldRate.valid = oldRate.valid && oldRate.rate < RATE_MAX && oldRate.rate != config.GetRate();
   onOldRate = oldRate.valid;
   leftOldRate = true; // the RX can already be on the picked one
+  oneTry = noTry;
   wentBack = false;
   if (oldRate.valid)
     rateLooks = RateTurns::looksAtStart(get_elrs_rateForTurns(oldRate.rate), get_elrs_rateForTurns(config.GetRate()));
@@ -1436,6 +1438,13 @@ static uint32_t TurnTime()
   const uint8_t other = current == oldRate.rate ? config.GetRate() : oldRate.rate;
   return RateTurns::txLook(get_elrs_rateForTurns(current), get_elrs_rateForTurns(other), cameEarly_Ms, rateLooks);
 }
+
+// May telemetry arrive on this rate that is out of range on the other one?
+static bool ReachesFarther(const uint8_t rate, const uint8_t other)
+{
+  return !RadioBandMod::isSameBand(get_elrs_airRateConfig(rate)->radio_type, get_elrs_airRateConfig(other)->radio_type) ||
+    get_elrs_RFperfParams(rate)->RXsensitivity < get_elrs_RFperfParams(other)->RXsensitivity;
+}
 #endif
 
 /***
@@ -1451,13 +1460,15 @@ void PacketRateWillChange(uint8_t newRate)
   const old_rate_t left = oldRate;
   const auto *current = ExpressLRS_currAirRate_Modparams; // nullptr if the radio failed to start
   const uint32_t lookTime = left.valid && !tlmSinceRateChange && current ? TurnTime() : 0; // 0: it isn't looking for the RX
-  const bool neverLeft = onOldRate && !leftOldRate;
+  // It is on the old rate, or has only left it to try the picked one, and the RX hasn't answered there
+  const bool neverLeft = (onOldRate && !leftOldRate) || (oneTry == tryRuns && connectionState != connected);
   // The TX has just announced another rate, and now the pilot wants to stay
   const bool staysHere = current && newRate == current->index && WantedRate() != newRate && connectionState == connected;
   onOldRate = false;
+  oneTry = noTry;
   if (neverLeft && newRate == oldRate.rate)
   {
-    // The pilot goes back before anything has happened
+    // The pilot goes back before anything has happened. An RX that is on the picked rate comes along, or looks on both
     config.SetSwitchMode(oldRate.switchMode);
     config.SetAntennaMode(oldRate.txAntenna);
     oldRate.valid = false;
@@ -1483,6 +1494,8 @@ void PacketRateWillChange(uint8_t newRate)
   if (!oldRate.announced)
   {
     onOldRate = !current || newRate != current->index;
+    if (onOldRate && !leftOldRate && MurmurKeyIsShared() && ReachesFarther(newRate, oldRate.rate))
+      oneTry = tryDue;
     config.SetOldRate(oldRate);
   }
   else if (staysHere)
@@ -1494,7 +1507,7 @@ void PacketRateWillChange(uint8_t newRate)
   }
 
   const uint8_t next = onOldRate ? oldRate.rate : newRate;
-  if (!lookTime)
+  if (!lookTime || oneTry == tryDue)
   {
     cameEarly_Ms = 0;
     rateLooks = 0;
@@ -1509,13 +1522,27 @@ void PacketRateWillChange(uint8_t newRate)
 #endif
 }
 
+// For the menus, too: the picked rate is saved, but the TX is still on the old one until it hears the RX, see CheckOldRate()
+bool WaitsOnOldRate()
+{
+#if defined(MURMUR_ENCRYPT)
+  return oldRate.valid && onOldRate && !leftOldRate && MurmurKeyIsShared();
+#else
+  return false;
+#endif
+}
+
 /***
  * @brief An RX that misses a rate change stays on the old rate and never searches another one. So until the
  * RX has answered on the picked rate, don't forget the old one.
  *
- * With a link the TX goes to the picked rate at once. Without one the RX can't hear the change, so the TX stays
- * where the RX is and announces it when telemetry comes. Only if the RX has no key either, because the TX has
- * restarted, the TX looks on both rates in turns. That costs no control, as the RX gets no channels without it.
+ * With a link the TX goes to the picked rate at once. Without telemetry it can't know if the RX hears the change, so it
+ * waits on the old rate and changes when telemetry comes. But far out the telemetry ends before the control, because the RX
+ * sends with less power. Then the RX hears the change, and a rate with more range can bring the telemetry back. So the TX
+ * tries such a rate for one look. If the RX doesn't answer, the TX takes it back to the old rate. Another pick is another try.
+ *
+ * If the RX has no key, because the TX has restarted, the TX looks on both rates in turns. That costs no control, as the RX
+ * gets no channels without it.
  *
  * It also looks on both when no telemetry comes after a change, and the RX does the same, see RateTurns. If the RX has
  * control and only the TX doesn't hear it, it hears the TX go and comes along.
@@ -1543,6 +1570,7 @@ static void CheckOldRate()
       config.SetAntennaMode(oldRate.txAntenna);
     }
     onOldRate = false;
+    oneTry = noTry;
     oldRate.valid = false;
     config.SetOldRate(oldRate);
     return; // CheckConfigChangePending() saves it
@@ -1550,9 +1578,10 @@ static void CheckOldRate()
 
   if (!isHere)
   {
-    if (onOldRate && !leftOldRate && MurmurKeyIsShared())
+    const bool waitsHere = WaitsOnOldRate();
+    if (waitsHere && oneTry != tryDue)
       return;
-    uint32_t lookTime = TurnTime();
+    uint32_t lookTime = waitsHere ? 0 : TurnTime();
     if (rxAnswered) // it may be in the middle of a key exchange
       lookTime = std::max<uint32_t>(lookTime, 3000);
     const uint32_t noAnswerSince = NoAnswerSince_Ms; // read it before millis(), the interrupt can change it
@@ -1570,7 +1599,8 @@ static void CheckOldRate()
   oldRate.announced = oldRate.announced || isHere;
   config.SetOldRate(oldRate);
   onOldRate = !onOldRate;
-  leftOldRate = leftOldRate || onOldRate;
+  leftOldRate = (leftOldRate || onOldRate) && oneTry != tryRuns;
+  oneTry = oneTry == tryDue && !isHere ? tryRuns : noTry;
   // CheckConfigChangePending() goes to WantedRate() after the sync spam, also if there is nothing to save
   syncSpamCounter = SyncSpamAmountBeforeChange();
   syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;

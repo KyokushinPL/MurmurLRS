@@ -363,7 +363,7 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
     "",                   //status1, reserved for future use
     "Model Mismatch",     //warning3, model mismatch
     "[ ! Armed ! ]",      //warning2, AUX1 high / armed
-    "",           //warning1, reserved for future use
+    "Still on the old rate",  //warning1, the TX hears no telemetry, so it waits for the RX before it changes to the picked packet rate
     "Not while connected",  //critical warning3, trying to change a protected value while connected
     "Baud rate too low",  //critical warning2, changing packet rate and baud rate too low
     "Connect the receiver first"  //critical warning1, changing something that the receiver must hear of
@@ -372,6 +372,7 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
   setWarningFlag(LUA_FLAG_CONNECTED, connectionState == connected);
   setWarningFlag(LUA_FLAG_ISARMED, isArmed);
+  setWarningFlag(LUA_FLAG_WARNING1, WaitsOnOldRate());
 
   auto warningInfo = "";
 

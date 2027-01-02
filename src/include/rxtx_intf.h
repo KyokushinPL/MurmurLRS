@@ -20,6 +20,7 @@ void SetSyncSpam();
 void PacketRateWillChange(uint8_t newRate);
 bool LookWithSetPower(uint32_t now);
 bool SavedRateIsFullRes();
+bool WaitsOnOldRate();
 #endif
 
 /***
