@@ -946,6 +946,7 @@ static uint8_t murmurLockedRate, murmurAltRate; // rate we connected on, other r
 static bool murmurAltIsOld; // the other rate is the one we came from, not one a SYNC moved us to
 static uint8_t murmurSeenRate; // rate the locked-rate fallback last saw
 static uint32_t murmurAltSince; // when the locked receiver last changed rate
+static bool murmurPeeks; // it has just lost the link soon after a change, and looks on the old rate first
 static bool murmurCameWithTx; // to this rate, because the TX has announced it
 // Wait at least this long for a SYNC on either rate. With few hop channels or at 1000Hz, 4 hop
 // cycles can be over before the TX has announced a change and saved it. The TX then sends one
@@ -2059,6 +2060,8 @@ static void cycleRfMode(unsigned long now)
         uint32_t wait;
         if (!murmurAltIsOld)
             wait = RateTurns::rxLook(get_elrs_rateForTurns(rate), get_elrs_rateForTurns(otherRate), murmurCameWithTx);
+        else if (murmurPeeks && rate == murmurAltRate) // three calls of a TX that waits there
+            wait = 50 + 3 * RateTurns::hopsPerCall * ExpressLRS_currAirRate_Modparams->FHSShopInterval * ExpressLRS_currAirRate_Modparams->interval / 1000;
         else if (rate == murmurAltRate)
             wait = cycleInterval + ExpressLRS_currAirRate_RFperfParams->SyncPktIntervalDisconnected;
         else
@@ -2068,8 +2071,11 @@ static void cycleRfMode(unsigned long now)
         // aborted syncs restart RFmodeLastCycled, so that one could never run out.
         if (rate != murmurSeenRate)
         {
-            murmurSeenRate = rate; // just moved or lost the link: give this rate a full period
-            murmurAltSince = now;
+            // Just moved or lost the link: give this rate a full period. But a TX that hears no telemetry soon after
+            // a change goes back to the old rate and waits there, so take a short look there first
+            murmurPeeks = murmurSeenRate == UINT8_MAX && rate == murmurLockedRate && otherRate != rate && murmurAltIsOld;
+            murmurSeenRate = rate;
+            murmurAltSince = murmurPeeks ? now - wait - 1 : now;
             if (rate != murmurLockedRate)
             {
                 murmurAltRate = rate;
@@ -2093,6 +2099,7 @@ static void cycleRfMode(unsigned long now)
         }
         if (murmurAltRate != murmurLockedRate && waited > wait)
         {
+            murmurPeeks = murmurPeeks && rate == murmurLockedRate;
             murmurSeenRate = otherRate;
             murmurAltSince = now;
             murmurCameWithTx = false;
