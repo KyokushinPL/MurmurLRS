@@ -124,20 +124,33 @@ void LR1121Hal::reset(bool bootloader)
     WaitOnBusy(SX12XX_Radio_All);
 }
 
+bool LR1121Hal::answers(const SX12XX_Radio_Number_t radioNumber)
+{
+    uint8_t version[5] = {}; // status, hardware, type and two bytes of the firmware's version
+    WriteCommand(LR11XX_SYSTEM_GET_VERSION_OC, radioNumber);
+    ReadCommand(version, sizeof(version), radioNumber);
+    return version[2] != 0 && version[2] != 0xFF;
+}
+
 /**
- * @brief Only a reset brings back a chip that hangs. But one that has just lost its supply starts by itself, so wait for that
- * first. After the reset the chip doesn't listen for a while, so set it up later.
+ * @brief Only a reset brings back a chip that hangs: its BUSY pin stays up, or it doesn't answer. But one that has just lost
+ * its supply starts by itself, so wait for that first. After the reset the chip doesn't listen for a while, so set it up later.
  * @param anyway also a chip that seems to be ready
+ * @return true if it has reset a chip
  */
-void LR1121Hal::resetHanging(const bool anyway)
+bool LR1121Hal::resetHanging(const bool anyway)
 {
     WaitOnBusy(SX12XX_Radio_All); // it may be back by now
     const uint32_t now = micros();
-    const auto hangs = [&](const uint8_t chip) {
-        return busyTimeouts[chip] ? busyTimeouts[chip] >= HANGS && now - busySince[chip] > START_US : anyway;
+    const auto hangs = [&](const uint8_t chip, const SX12XX_Radio_Number_t radio) {
+        if (anyway && busyTimeouts[chip] == 0)
+            return true;
+        if (now - busySince[chip] <= START_US)
+            return false;
+        return busyTimeouts[chip] ? busyTimeouts[chip] >= HANGS : !answers(radio) && !answers(radio); // one transfer can get lost
     };
-    bool first = hangs(0);
-    bool second = GPIO_PIN_BUSY_2 != UNDEF_PIN && hangs(1);
+    bool first = hangs(0, SX12XX_Radio_1);
+    bool second = GPIO_PIN_NSS_2 != UNDEF_PIN && hangs(1, SX12XX_Radio_2);
     if (GPIO_PIN_RST_2 == UNDEF_PIN)
     {
         // The same pin for both: leave the other one alone if it works
@@ -146,7 +159,7 @@ void LR1121Hal::resetHanging(const bool anyway)
     }
     if (GPIO_PIN_RST == UNDEF_PIN || !(first || second))
     {
-        return;
+        return false;
     }
     busySince[0] = busySince[1] = now;
     if (first) digitalWrite(GPIO_PIN_RST, LOW);
@@ -154,6 +167,7 @@ void LR1121Hal::resetHanging(const bool anyway)
     delay(1);
     if (first) digitalWrite(GPIO_PIN_RST, HIGH);
     if (second) digitalWrite(GPIO_PIN_RST_2, HIGH);
+    return true;
 }
 
 void ICACHE_RAM_ATTR LR1121Hal::WriteCommand(uint16_t command, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)

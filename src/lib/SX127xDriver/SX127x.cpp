@@ -157,17 +157,26 @@ void SX127xDriver::startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber)
 /***
  * @brief: What a chip forgets when it is reset, except what Config() sets. Config() leaves out what it thinks is unchanged,
  * so make it set everything
+ * @return false: a chip that was reset is ready already
  ***/
-void SX127xDriver::SetupChips(const bool reset)
+bool SX127xDriver::SetupChips(const bool reset)
 {
-  if (reset)
-    hal.reset();
+  // Only a reset brings back a chip that hangs. But it may be the same pin for both, so leave them alone if one works
+  const auto answers = [this](const SX12XX_Radio_Number_t radio) {
+    return hal.readRegister(SX127X_REG_VERSION, radio) == SX127X_VERSION || hal.readRegister(SX127X_REG_VERSION, radio) == SX127X_VERSION;
+  };
+  if (reset || !(answers(SX12XX_Radio_1) || (GPIO_PIN_NSS_2 != UNDEF_PIN && answers(SX12XX_Radio_2))))
+  {
+    hal.reset(1);
+    delay(6); // then it listens again
+  }
   currBW = (SX127x_Bandwidth)0xFF;
   currSF = (SX127x_SpreadingFactor)0xFF;
   currPreambleLen = 0;
   if (pwrPending == PWRPENDING_NONE)
     pwrPending = pwrCurrent;
   CommitOutputPower();
+  return false;
 }
 
 void SX127xDriver::ConfigLoraDefaults()

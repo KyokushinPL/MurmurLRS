@@ -171,6 +171,7 @@ bool doStartTimer = false;
 static bool alreadyTLMresp = false;
 #if defined(MURMUR_ENCRYPT)
 static SendingChip sendingChip; // of the telemetry
+static uint32_t murmurChipReset; // when a radio chip that hung was reset. It starts now, and then it needs its settings
 #endif
 // The serial protocol in use before the TX switched us to MAVLink, restored when it switches back
 static eSerialProtocol protocolBeforeMavlink = PROTOCOL_CRSF;
@@ -362,8 +363,8 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 #if defined(MURMUR_ENCRYPT) && !defined(RADIO_LR2021)
     // A radio chip forgets everything if its supply dips for a moment, and then no packet comes in any more. So while
     // there is no link, set it up as after the start, see also cycleRfMode()
-    if (connectionState == disconnected)
-        Radio.SetupChips();
+    if (connectionState == disconnected && Radio.SetupChips())
+        murmurChipReset = millis();
 #endif
     Radio.Config(ModParams->bw, ModParams->sf, ModParams->cr, FHSSgetInitialFreq(),
                  ModParams->PreambleLen, invertIQ, ModParams->PayloadLength
@@ -2022,11 +2023,14 @@ static void cycleRfMode(unsigned long now)
     // A locked receiver can stay on one rate for a long time, so set up its radio chips again from time to time. A packet
     // that comes in at that moment is lost, that is one of 100 at most
     static uint32_t lastSetup;
-    if (LockRFmode && now - lastSetup > std::max<uint32_t>(1000, ExpressLRS_currAirRate_Modparams->interval / 10))
+    const bool chipStarted = murmurChipReset && (int32_t)(now - murmurChipReset) > 300;
+    if (chipStarted || (LockRFmode && now - lastSetup > std::max<uint32_t>(1000, ExpressLRS_currAirRate_Modparams->interval / 10)))
     {
         lastSetup = now;
         SetRFLinkRate(ExpressLRS_currAirRate_Modparams->index, false);
         Radio.RXnb();
+        if (chipStarted)
+            murmurChipReset = 0; // only once, or a chip that is dead for good would disturb the other one
     }
 
     // A locked receiver keeps the rate it connected on, but a SYNC can move it. If

@@ -32,7 +32,7 @@ public:
     void SetMode(SX127x_RadioOPmodes mode, SX12XX_Radio_Number_t radioNumber);
     void SetTxIdleMode() { SetMode(SX127x_OPMODE_STANDBY, SX12XX_Radio_All); } // set Idle mode used when switching from RX to TX
     void ConfigLoraDefaults();
-    void SetupChips(bool reset = false);
+    bool SetupChips(bool reset = false);
 
     void startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber);
     void cwRepeat(SX12XX_Radio_Number_t radioNumber);

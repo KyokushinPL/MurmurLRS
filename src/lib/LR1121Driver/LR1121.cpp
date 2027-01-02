@@ -149,11 +149,12 @@ bool LR1121Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
 /***
  * @brief: What a chip forgets when it is reset, except what Config() sets. The image calibration isn't here either: it may
  * take longer than the next command waits for, and it only helps against a strong signal on the image frequency
+ * @return true if it has reset a chip. That one doesn't listen yet, so call this again 0.3 s later
  ***/
-void LR1121Driver::SetupChips(const bool reset)
+bool LR1121Driver::SetupChips(const bool reset)
 {
     hal.setInFlight(false);
-    hal.resetHanging(reset);
+    const bool again = hal.resetHanging(reset);
 
     //Clear Errors
     hal.WriteCommand(LR11XX_SYSTEM_CLEAR_ERRORS_OC, SX12XX_Radio_All); // Remove later?  Might not be required???
@@ -195,6 +196,7 @@ void LR1121Driver::SetupChips(const bool reset)
         uint8_t RegMode[1] = {1};
         hal.WriteCommand(LR11XX_SYSTEM_SET_REGMODE_OC, RegMode, sizeof(RegMode), SX12XX_Radio_All); // Enable DCDC converter instead of LDO
     }
+    return again;
 }
 
 // 12.2.1 SetTxCw

@@ -108,12 +108,13 @@ bool SX1280Driver::Begin()
 
 /***
  * @brief: What a chip forgets when it is reset, except what Config() sets
+ * @return true if it has reset a chip. That one doesn't listen yet, so call this again 0.3 s later
  ***/
-void SX1280Driver::SetupChips(const bool reset)
+bool SX1280Driver::SetupChips(const bool reset)
 {
     hal.setInFlight(false);
     SetMode(SX1280_MODE_STDBY_RC, SX12XX_Radio_All);
-    hal.resetHanging(reset);
+    const bool again = hal.resetHanging(reset);
 
     hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_1) | 0xC0), SX12XX_Radio_1);   //default is low power mode, switch to high sensitivity instead
     if (GPIO_PIN_NSS_2 != UNDEF_PIN)
@@ -146,6 +147,7 @@ transitioning from FS mode and the other from Standby mode. This causes the tx d
         DBGLN("Enabling DCDC regulator");
         hal.WriteCommand(SX1280_RADIO_SET_REGULATORMODE, SX1280_USE_DCDC, SX12XX_Radio_All);        // Enable DCDC converter instead of LDO
     }
+    return again;
 }
 
 void SX1280Driver::startCWTest(uint32_t freq, SX12XX_Radio_Number_t radioNumber)

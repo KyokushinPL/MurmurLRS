@@ -14,7 +14,7 @@ public:
     void init();
     void enableInterrupts();
     void end();
-    void reset();
+    void reset(uint32_t low_ms = 50);
 
     uint8_t ICACHE_RAM_ATTR readRegisterBits(uint8_t reg, uint8_t mask, SX12XX_Radio_Number_t radioNumber);
     uint8_t ICACHE_RAM_ATTR readRegister(uint8_t reg, SX12XX_Radio_Number_t radioNumber);
